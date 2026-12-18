@@ -1,0 +1,4 @@
+CloudWeave sample upload
+
+This text file can be selected in the Postman "Upload Object" request.
+It demonstrates arbitrary object storage through the CloudWeave API.

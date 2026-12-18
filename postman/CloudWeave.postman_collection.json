@@ -1,0 +1,117 @@
+{
+  "info": {
+    "name": "CloudWeave API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8000"
+    },
+    {
+      "key": "object_id",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Check Cluster Health",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/api/v1/cluster"
+      }
+    },
+    {
+      "name": "Upload Object",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": []
+            },
+            {
+              "key": "metadata",
+              "type": "text",
+              "value": "{\"author\":\"Pardhiv\",\"project\":\"CloudWeave\",\"environment\":\"demo\"}"
+            }
+          ]
+        },
+        "url": "{{base_url}}/api/v1/objects"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const response = pm.response.json();",
+            "if (response.id) {",
+            "  pm.collectionVariables.set('object_id', response.id);",
+              "}"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ]
+    },
+    {
+      "name": "List Objects",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/api/v1/objects?offset=0&limit=100"
+      }
+    },
+    {
+      "name": "Get Object Metadata",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/api/v1/objects/{{object_id}}/metadata"
+      }
+    },
+    {
+      "name": "Patch Object Metadata",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"custom_metadata\": {\n    \"status\": \"approved\",\n    \"reviewer\": \"Pardhiv\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{base_url}}/api/v1/objects/{{object_id}}/metadata"
+      }
+    },
+    {
+      "name": "Download Object",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/api/v1/objects/{{object_id}}"
+      }
+    },
+    {
+      "name": "Delete Object",
+      "request": {
+        "method": "DELETE",
+        "header": [],
+        "url": "{{base_url}}/api/v1/objects/{{object_id}}"
+      }
+    }
+  ]
+}
