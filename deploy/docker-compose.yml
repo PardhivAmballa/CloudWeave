@@ -1,8 +1,8 @@
 # CloudWeave Cluster Deployment Configuration
-# Deploys 1 Controller, 4 Persistent Workers (worker1-4), and 1 PostgreSQL 16 metadata store.
+# Deploys 1 Controller, 3 Raft election peers, 8 Persistent Workers, and PostgreSQL 16.
 # Run from repository root: docker compose --env-file .env -f deploy/docker-compose.yml up --build
 
-# Common base service definition for all 4 worker nodes
+# Common base service definition for all 8 worker nodes
 x-worker: &worker
   build:
     context: ..
@@ -19,6 +19,23 @@ x-worker-env: &worker-env
   HEARTBEAT_INTERVAL_SECONDS: ${HEARTBEAT_INTERVAL_SECONDS:-5}
   STORAGE_DIR: /data/chunks
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+# Common environment for the educational Raft election peers.
+x-raft-env: &raft-env
+  RAFT_PEERS: "${RAFT_PEERS:-raft1=http://raft1:9000,raft2=http://raft2:9000,raft3=http://raft3:9000}"
+  RAFT_SHARED_TOKEN: ${RAFT_SHARED_TOKEN:-local-raft-demo-token}
+  RAFT_HEARTBEAT_SECONDS: ${RAFT_HEARTBEAT_SECONDS:-0.4}
+  RAFT_ELECTION_TIMEOUT_MIN_SECONDS: ${RAFT_ELECTION_TIMEOUT_MIN_SECONDS:-1.5}
+  RAFT_ELECTION_TIMEOUT_MAX_SECONDS: ${RAFT_ELECTION_TIMEOUT_MAX_SECONDS:-3.0}
+
+x-raft: &raft
+  build:
+    context: ..
+    dockerfile: controller/Dockerfile
+  command: ["uvicorn", "raft.main:app", "--host", "0.0.0.0", "--port", "9000"]
+  restart: unless-stopped
+  environment: *raft-env
+  networks: [cloudweave]
 
 services:
   # Metadata database store (PostgreSQL 16)
@@ -66,6 +83,31 @@ services:
         condition: service_healthy
     networks: [cloudweave]
 
+  # Independent three-voter Raft group for the leader-election demonstration.
+  raft1:
+    <<: *raft
+    container_name: raft1
+    environment:
+      <<: *raft-env
+      RAFT_NODE_ID: raft1
+    ports: ["127.0.0.1:9001:9000"]
+
+  raft2:
+    <<: *raft
+    container_name: raft2
+    environment:
+      <<: *raft-env
+      RAFT_NODE_ID: raft2
+    ports: ["127.0.0.1:9002:9000"]
+
+  raft3:
+    <<: *raft
+    container_name: raft3
+    environment:
+      <<: *raft-env
+      RAFT_NODE_ID: raft3
+    ports: ["127.0.0.1:9003:9000"]
+
   # Storage Worker 1
   worker1:
     <<: *worker
@@ -110,6 +152,46 @@ services:
     volumes:
       - worker4_data:/data/chunks
 
+  worker5:
+    <<: *worker
+    container_name: worker5
+    environment:
+      <<: *worker-env
+      WORKER_ID: worker5
+      ADVERTISE_URL: http://worker5:8001
+    volumes:
+      - worker5_data:/data/chunks
+
+  worker6:
+    <<: *worker
+    container_name: worker6
+    environment:
+      <<: *worker-env
+      WORKER_ID: worker6
+      ADVERTISE_URL: http://worker6:8001
+    volumes:
+      - worker6_data:/data/chunks
+
+  worker7:
+    <<: *worker
+    container_name: worker7
+    environment:
+      <<: *worker-env
+      WORKER_ID: worker7
+      ADVERTISE_URL: http://worker7:8001
+    volumes:
+      - worker7_data:/data/chunks
+
+  worker8:
+    <<: *worker
+    container_name: worker8
+    environment:
+      <<: *worker-env
+      WORKER_ID: worker8
+      ADVERTISE_URL: http://worker8:8001
+    volumes:
+      - worker8_data:/data/chunks
+
 # Persistent volume storage
 volumes:
   postgres_data:
@@ -117,6 +199,10 @@ volumes:
   worker2_data:
   worker3_data:
   worker4_data:
+  worker5_data:
+  worker6_data:
+  worker7_data:
+  worker8_data:
 
 # Internal bridge network for inter-container communication
 networks:

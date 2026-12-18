@@ -6,8 +6,7 @@
 ### Project Information
 
 - **Project Title:** CloudWeave — A Fault-Tolerant Mini Distributed Cloud Object Store
-- **Architecture Model:** 1 Controller Node, 4 Persistent Storage Workers, 1 PostgreSQL Metadata Database
-- **Author:** **Amballa Pardhiv** (`BT2024071`)
+- **Architecture Model:** 1 Controller Node, 3 Raft Election Peers, 8 Persistent Storage Workers, 1 PostgreSQL Metadata Database
 
 ---
 
@@ -27,43 +26,18 @@ Client interactions are authenticated via **username/password login and signed B
 
 ## 1. System Architecture & Topology
 
-CloudWeave is deployed as a multi-container Docker cluster comprising one centralized Controller, four independent Storage Workers (`worker1` through `worker4`), and a PostgreSQL 16 relational database for users and object/chunk metadata.
+CloudWeave is deployed as a multi-container Docker cluster comprising one centralized Controller, three separate Raft election peers, eight independent Storage Workers (`worker1` through `worker8`), and a PostgreSQL 16 relational database for users and object/chunk metadata.
 
 ### High-Level Architecture Diagram
 
 ```text
-                     +----------------------------------+
-                     |       Client CLI / SDK           |
-                     |  (Interactive Menu & Subcommands)|
-                     |  (REST API + Bearer JWT Auth)    |
-                     +-----------------+----------------+
-                                       |
-                                       | HTTP (JSON / Multipart / Streaming)
-                                       v
-                     +----------------------------------+
-                     |       CloudWeave Controller      |
-                     |  (FastAPI, Auth/RBAC, Placement, |
-                     |   Repair, Health Monitor)        |
-                     +-------+--------------------+-----+
-                             |                    |
-            PostgreSQL (SQL) |                    | Internal HTTP (X-Internal-Token)
-            Port: 5432       |                    | Port: 8001
-                             v                    |
-                 +--------------------+           |
-                 | PostgreSQL Metadata|           |
-                 | (Users, Objects,   |           |
-                 |  Chunks, Replicas, |           |
-                 |  Workers)          |           |
-                 +--------------------+           |
-                                                  |
-         +--------------------+-------------------+--------------------+
-         |                    |                   |                    |
-         v                    v                   v                    v
-  +--------------+     +--------------+    +--------------+     +--------------+
-  |   worker1    |     |   worker2    |    |   worker3    |     |   worker4    |
-  |  Port: 8001  |     |  Port: 8001  |    |  Port: 8001  |    |  Port: 8001  |
-  | Volume: data |     | Volume: data |    | Volume: data |    | Volume: data |
-  +--------------+     +--------------+    +--------------+     +--------------+
+Client CLI / SDK --REST--> Controller --SQL--> PostgreSQL
+                              |
+                              +--internal HTTP--> worker1 ... worker8
+                                 (independent persistent storage volumes)
+
+Separate Raft election demonstration:
+raft1 <----> raft2 <----> raft3
 ```
 
 ### Component Roles & Responsibilities
@@ -81,7 +55,7 @@ CloudWeave is deployed as a multi-container Docker cluster comprising one centra
    - Automatically repairs corrupted chunks upon read detection using intact replicas.
 
 3. **Storage Workers (`worker/`):**
-   - Four container instances (`worker1` to `worker4`) built from `worker/Dockerfile`.
+   - Eight container instances (`worker1` to `worker8`) built from `worker/Dockerfile`.
    - Serve internal chunk management routes (`/internal/chunks`) authenticated via `X-Internal-Token`.
    - Persist chunks atomically on independent volumes mounted at `/data/chunks`.
    - Register on startup and send periodic heartbeat pings (every 5 seconds).
@@ -91,6 +65,10 @@ CloudWeave is deployed as a multi-container Docker cluster comprising one centra
      - `users`: `id`, `username`, `password_hash` (salted PBKDF2-HMAC-SHA256), `role` (`user` | `admin`), `is_active`, timestamps.
      - `objects`: `id`, `name`, `content_type`, `size_bytes`, `checksum`, `chunk_count`, `status`, `custom_metadata`, `owner_id` (FK to `users.id`), timestamps.
      - `chunks`, `chunk_replicas`, and `workers`.
+
+5. **Raft Election Demonstration (`raft/`):**
+   - Runs three independent peer services using Raft terms, one-vote-per-term rules, randomized election timeouts, majority voting, and `AppendEntries` heartbeats.
+   - Demonstrates leader failover without controlling object placement or replicating object data. Log replication and durable Raft state are out of scope for this learning scenario.
 
 ---
 
@@ -123,8 +101,10 @@ CloudWeave (Repository Root)
 |   |-- Dockerfile
 |   `-- requirements.txt
 |-- shared/                     Common Shared Module (constants, domain exceptions, wire models)
+|-- raft/                       Educational Raft leader-election and heartbeat service
 |-- client/                     Client SDK, Session Store & Interactive/Subcommand CLI
-|-- deploy/                     Docker Compose stack definition (postgres, controller, worker1-4)
+|-- deploy/                     Docker Compose stack (postgres, controller, raft1-3, worker1-8)
+|-- scripts/                    Object-store and Raft demonstration runners
 |-- postman/                    Postman collection & sample payloads
 |-- tests/                      Automated Test Suite (pytest)
 |   |-- conftest.py             Path setup and isolated FastAPI TestClient fixture (`api_env`)
@@ -135,12 +115,21 @@ CloudWeave (Repository Root)
 |   |-- failure_recovery/       Scheduler placement unit tests
 |   |-- integration/            End-to-end authenticated API roundtrip tests
 |   |-- replication/            Level-triggered replication reconciliation tests
+|   |-- raft/                   Raft election and failover tests
 |   |-- upload/                 Alternate worker placement and cleanup tests
 |   `-- test_api_compliance.py  JSON errors, pagination validation, MIME, and Unicode headers
 |-- docs/CloudWeave.md          Technical architecture and API reference
 |-- Makefile                    Make targets for Docker cluster lifecycle
 `-- README.md                   Quickstart and operational guide
 ```
+
+### Design Principles
+
+The Raft addition keeps election state transitions in `RaftNode`, peer communication behind the `RaftTransport` protocol, and HTTP lifecycle/routes in `raft/main.py`. Tests use an in-memory transport, so election behavior can be checked without Docker or network timing. Keep future changes within these component boundaries; the current Raft service is intentionally a leader-election demonstration, not production consensus.
+
+### Design Principles
+
+The Raft addition keeps election state transitions in `RaftNode`, peer communication behind the `RaftTransport` protocol, and HTTP lifecycle/routes in `raft/main.py`. Tests use an in-memory transport, so election behavior can be checked without Docker or network timing. Keep future changes within these component boundaries; the current Raft service is intentionally a leader-election demonstration, not production consensus.
 
 ---
 
@@ -202,7 +191,17 @@ CloudWeave (Repository Root)
 | `POST` | `/internal/chunks/{chunk_id}/verify` | Verify chunk file existence and return SHA-256 hash | `200 OK` |
 | `GET` | `/internal/workers/{id}/chunks` | Return list of chunks stored on a specific worker | `200 OK` |
 
-### 4.4 HTTP Status Code Mapping Reference
+### 4.4 Raft Peer API
+
+| Method | Endpoint | Auth | Description | Success Status |
+|---|---|---|---|---|
+| `GET` | `/raft/status` | Read-only status | Report node term, role, leader, vote, and quorum | `200 OK` |
+| `POST` | `/raft/request-vote` | `X-Raft-Token` | Request a vote for a candidate in a term | `200 OK` |
+| `POST` | `/raft/append-entries` | `X-Raft-Token` | Accept leader heartbeats (empty entries only) | `200 OK` |
+
+These peers demonstrate elections and heartbeats only; they do not replicate a command log or participate in object storage decisions.
+
+### 4.5 HTTP Status Code Mapping Reference
 
 | Status Code | Reason / Meaning | Triggering Condition |
 |---|---|---|
@@ -223,7 +222,7 @@ CloudWeave (Repository Root)
 
 ### 5.1 Running Tests Locally
 
-All 74 tests run isolated against temporary SQLite databases, FastAPI `TestClient`, and in-memory fake workers—no live Docker cluster is needed:
+All 82 tests run isolated against temporary SQLite databases, FastAPI `TestClient`, and in-memory fakes—no live Docker cluster is needed:
 
 ```bash
 python -m pytest tests/ -v

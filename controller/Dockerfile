@@ -11,9 +11,10 @@ WORKDIR /app
 COPY controller/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
-# `shared` is a top-level package; `app` is the controller package.
+# `shared`, `app`, and `raft` are top-level packages used by the controller image.
 COPY shared ./shared
 COPY controller/app ./app
+COPY raft ./raft
 
-EXPOSE 8000
+EXPOSE 8000 9000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

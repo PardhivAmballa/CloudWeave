@@ -1,25 +1,22 @@
 # CloudWeave — Mini Distributed Cloud Object Store
 
-CloudWeave is a fault-tolerant distributed cloud object store built with Python 3.12, FastAPI, PostgreSQL, and Docker Compose. It stores arbitrary binary files by splitting them into **1 MB chunks**, replicating each chunk across 4 persistent worker nodes with a **replication factor of 2**, and protecting client operations with **username/password authentication and role-based access control (`user` and `admin`)**.
+CloudWeave is a fault-tolerant distributed cloud object store built with Python 3.12, FastAPI, PostgreSQL, and Docker Compose. It stores arbitrary binary files by splitting them into **1 MB chunks**, replicating each chunk across 8 persistent worker nodes with a **replication factor of 2**, and protecting client operations with **username/password authentication and role-based access control (`user` and `admin`)**. A separate three-peer Raft service demonstrates leader election.
 
 ---
 
 ## 1. System Architecture
 
 ```text
-            ┌─────────┐   REST API (/api/v1)   ┌──────────────────────┐    SQL     ┌────────────┐
-  client ──▶│  CLI /  │───────────────────────▶│      controller      │───────────▶│ PostgreSQL │
-            │ scripts │   Bearer JWT Auth      │ (FastAPI, auth/RBAC, │ (port 5432)└────────────┘
-            └─────────┘                        │  placement, repair)  │
-                                               └──────────┬───────────┘
-                                         internal HTTP    │  ▲ register / heartbeat (5s)
-                                    ┌───────────┬─────────┼──┴────┬───────────┐
-                                    ▼           ▼         ▼       ▼
-                                 worker1     worker2   worker3  worker4   (persistent /data/chunks)
+  client ──REST──▶ controller ──SQL──▶ PostgreSQL
+                       │
+                       └── internal HTTP ──▶ worker1 ... worker8
+
+  Separate Raft election demo: raft1 ◀──▶ raft2 ◀──▶ raft3
 ```
 
 - **Controller (`controller`, port 8000)**: Coordinates authentication & RBAC (`users` and `objects.owner_id`), upload chunking, download reassembly, least-loaded placement, worker registry, background health monitoring, under-replication healing, and metadata persistence.
-- **Workers (`worker1` to `worker4`, port 8001 internal)**: 4 autonomous storage nodes that persist chunk files on independent volumes (`/data/chunks`), send periodic heartbeats (every 5s), and serve internal chunk transfer requests.
+- **Workers (`worker1` to `worker8`, port 8001 internal)**: 8 autonomous storage nodes that persist chunk files on independent volumes (`/data/chunks`), send periodic heartbeats (every 5s), and serve internal chunk transfer requests.
+- **Raft peers (`raft1` to `raft3`, port 9000 internal)**: A separate educational three-voter group demonstrating terms, majority voting, leader heartbeats, and leader failover. It does not replicate object data or gate controller operations.
 - **PostgreSQL (`postgres`, port 5432)**: Relational metadata database storing user accounts, object records (with owner attribution), chunk hashes, replica locations, and worker nodes.
 
 ---
@@ -162,9 +159,30 @@ python -m client.cli users create --username ops_admin --role admin
 python -m client.cli logout
 ```
 
+### Quick API Demo
+
+With the Docker Compose cluster running, execute the end-to-end demo:
+
+```powershell
+python scripts/demo.py
+```
+
+The script prompts for a CloudWeave password, checks chunk replication, updates metadata, verifies downloaded bytes, and deletes its temporary object. The username defaults to `admin`; set `CLOUDWEAVE_USERNAME` or pass `--username` to use another account.
+
+### Raft Leader-Election Demo
+
+The three Raft peers elect a leader independently of the object-store controller. After starting Compose, inspect the current leader or demonstrate failover:
+
+```powershell
+python scripts/raft_demo.py
+python scripts/raft_demo.py --failover
+```
+
+The failover option stops the currently elected Raft peer, waits for a new leader, and restarts the stopped peer. This is an election/heartbeat learning scenario, not production consensus or a replicated log.
+
 ### Postman Collection
 
-Import [`postman/CloudWeave.postman_collection.json`](postman/CloudWeave.postman_collection.json) into Postman. The collection is intentionally flat. Send **Login** first; it stores the Bearer token automatically. The local bootstrap account defaults to `admin` / `admin123`. For **Upload Object**, choose a file manually in `Body → form-data → file`; the upload response automatically saves its object ID for the metadata, download, and delete requests. Admin requests require an admin login.
+Import [`postman/CloudWeave.postman_collection.json`](postman/CloudWeave.postman_collection.json) into Postman. The collection is intentionally flat. Send **Login** before authenticated object/admin requests; it stores the Bearer token automatically. The local bootstrap account defaults to `admin` / `admin123`. For **Upload Object**, choose a file manually in `Body → form-data → file`; the upload response automatically saves its object ID for the metadata, download, and delete requests. The three Raft status requests are read-only and do not require login.
 
 ---
 

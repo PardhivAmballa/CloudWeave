@@ -175,6 +175,66 @@
       ]
     },
     {
+      "name": "Raft Peer 1 Status",
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "GET",
+        "header": [],
+        "url": "http://localhost:9001/raft/status"
+      },
+      "response": [
+        {
+          "name": "Raft status",
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "cookie": [],
+          "body": "{\n  \"node_id\": \"raft1\",\n  \"term\": 1,\n  \"role\": \"leader\",\n  \"leader_id\": \"raft1\",\n  \"voted_for\": \"raft1\",\n  \"quorum\": 2,\n  \"peers\": 3\n}"
+        }
+      ]
+    },
+    {
+      "name": "Raft Peer 2 Status",
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "GET",
+        "header": [],
+        "url": "http://localhost:9002/raft/status"
+      },
+      "response": [
+        {
+          "name": "Raft status",
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "cookie": [],
+          "body": "{\n  \"node_id\": \"raft2\",\n  \"term\": 1,\n  \"role\": \"follower\",\n  \"leader_id\": \"raft1\",\n  \"voted_for\": \"raft1\",\n  \"quorum\": 2,\n  \"peers\": 3\n}"
+        }
+      ]
+    },
+    {
+      "name": "Raft Peer 3 Status",
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "GET",
+        "header": [],
+        "url": "http://localhost:9003/raft/status"
+      },
+      "response": [
+        {
+          "name": "Raft status",
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "cookie": [],
+          "body": "{\n  \"node_id\": \"raft3\",\n  \"term\": 1,\n  \"role\": \"follower\",\n  \"leader_id\": \"raft1\",\n  \"voted_for\": \"raft1\",\n  \"quorum\": 2,\n  \"peers\": 3\n}"
+        }
+      ]
+    },
+    {
       "name": "Upload Object",
       "request": {
         "method": "POST",
