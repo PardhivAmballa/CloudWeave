@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api import internal_workers, metadata, objects
+from app.api import auth, internal_workers, metadata, objects
 from app.cluster.health_monitor import HealthMonitor
 from app.core.config import get_settings
 from app.core.exceptions import install_exception_handlers
@@ -68,6 +68,7 @@ def create_app() -> FastAPI:
     install_exception_handlers(app)
 
     # Register client-facing and internal API routers
+    app.include_router(auth.router)
     app.include_router(objects.router)
     # Support /objects as prefix alias for convenience
     app.include_router(objects.router, prefix="", include_in_schema=False)

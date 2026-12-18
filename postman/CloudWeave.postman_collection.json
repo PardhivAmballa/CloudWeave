@@ -1,26 +1,178 @@
 {
   "info": {
     "name": "CloudWeave API",
+    "description": "Flat collection for local authentication, admin user management, cluster status, and object operations. Set the file field manually on Upload Object.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{access_token}}",
+        "type": "string"
+      }
+    ]
+  },
   "variable": [
-    {
-      "key": "base_url",
-      "value": "http://localhost:8000"
-    },
-    {
-      "key": "object_id",
-      "value": ""
-    }
+    { "key": "base_url", "value": "http://localhost:8000" },
+    { "key": "access_token", "value": "" },
+    { "key": "admin_username", "value": "admin" },
+    { "key": "admin_password", "value": "admin123" },
+    { "key": "new_username", "value": "demo_user" },
+    { "key": "new_password", "value": "change-this-password" },
+    { "key": "new_user_role", "value": "user" },
+    { "key": "object_id", "value": "" }
   ],
   "item": [
     {
-      "name": "Check Cluster Health",
+      "name": "Login",
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"username\": \"{{admin_username}}\",\n  \"password\": \"{{admin_password}}\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": "{{base_url}}/api/v1/auth/login",
+        "description": "For the local bootstrap account, defaults are admin / admin123. The response script saves the returned token to access_token."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Login succeeds', function () { pm.response.to.have.status(200); });",
+              "const data = pm.response.json();",
+              "if (data.access_token) pm.collectionVariables.set('access_token', data.access_token);"
+            ]
+          }
+        }
+      ],
+      "response": [
+        {
+          "name": "Successful login",
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "cookie": [],
+          "body": "{\n  \"access_token\": \"<token>\",\n  \"token_type\": \"bearer\",\n  \"expires_in\": 86400,\n  \"user\": {\n    \"id\": \"<user-id>\",\n    \"username\": \"admin\",\n    \"role\": \"admin\",\n    \"is_active\": true,\n    \"created_at\": \"2026-01-01T00:00:00Z\"\n  }\n}"
+        }
+      ]
+    },
+    {
+      "name": "Register User",
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"username\": \"{{new_username}}\",\n  \"password\": \"{{new_password}}\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": "{{base_url}}/api/v1/auth/register",
+        "description": "Public self-registration creates a standard user account when ALLOW_SELF_REGISTRATION=true."
+      },
+      "response": [
+        {
+          "name": "User created",
+          "status": "Created",
+          "code": 201,
+          "_postman_previewlanguage": "json",
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "cookie": [],
+          "body": "{\n  \"id\": \"<user-id>\",\n  \"username\": \"demo_user\",\n  \"role\": \"user\",\n  \"is_active\": true,\n  \"created_at\": \"2026-01-01T00:00:00Z\"\n}"
+        }
+      ]
+    },
+    {
+      "name": "Current User",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/api/v1/auth/me",
+        "description": "Requires a successful Login request."
+      },
+      "response": [
+        {
+          "name": "Current user",
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "cookie": [],
+          "body": "{\n  \"id\": \"<user-id>\",\n  \"username\": \"admin\",\n  \"role\": \"admin\",\n  \"is_active\": true,\n  \"created_at\": \"2026-01-01T00:00:00Z\"\n}"
+        }
+      ]
+    },
+    {
+      "name": "Admin - List Users",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/api/v1/admin/users",
+        "description": "Admin only. Login as an admin first."
+      },
+      "response": [
+        {
+          "name": "Users",
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "cookie": [],
+          "body": "[\n  {\n    \"id\": \"<user-id>\",\n    \"username\": \"admin\",\n    \"role\": \"admin\",\n    \"is_active\": true,\n    \"created_at\": \"2026-01-01T00:00:00Z\"\n  }\n]"
+        }
+      ]
+    },
+    {
+      "name": "Admin - Create User or Admin",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"username\": \"{{new_username}}\",\n  \"password\": \"{{new_password}}\",\n  \"role\": \"{{new_user_role}}\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": "{{base_url}}/api/v1/admin/users",
+        "description": "Admin only. Set new_user_role to user or admin. The default role is user."
+      },
+      "response": [
+        {
+          "name": "Account created",
+          "status": "Created",
+          "code": 201,
+          "_postman_previewlanguage": "json",
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "cookie": [],
+          "body": "{\n  \"id\": \"<user-id>\",\n  \"username\": \"demo_user\",\n  \"role\": \"user\",\n  \"is_active\": true,\n  \"created_at\": \"2026-01-01T00:00:00Z\"\n}"
+        }
+      ]
+    },
+    {
+      "name": "Cluster Status",
       "request": {
         "method": "GET",
         "header": [],
         "url": "{{base_url}}/api/v1/cluster"
-      }
+      },
+      "response": [
+        {
+          "name": "Cluster status",
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "cookie": [],
+          "body": "{\n  \"workers\": [\n    {\n      \"worker_id\": \"worker1\",\n      \"base_url\": \"http://worker1:8001\",\n      \"status\": \"active\",\n      \"capacity_bytes\": null,\n      \"used_bytes\": 0,\n      \"last_heartbeat\": \"2026-01-01T00:00:00Z\"\n    }\n  ],\n  \"replication_factor\": 2,\n  \"chunk_size_bytes\": 1048576\n}"
+        }
+      ]
     },
     {
       "name": "Upload Object",
@@ -30,32 +182,35 @@
         "body": {
           "mode": "formdata",
           "formdata": [
-            {
-              "key": "file",
-              "type": "file",
-              "src": []
-            },
-            {
-              "key": "metadata",
-              "type": "text",
-              "value": "{\"author\":\"Pardhiv\",\"project\":\"CloudWeave\",\"environment\":\"demo\"}"
-            }
+            { "key": "file", "type": "file", "src": [] },
+            { "key": "metadata", "type": "text", "value": "{\"project\":\"CloudWeave\",\"environment\":\"demo\"}" }
           ]
         },
-        "url": "{{base_url}}/api/v1/objects"
+        "url": "{{base_url}}/api/v1/objects",
+        "description": "Body uses multipart form-data. Choose a local file for the file field each time you upload. The response script saves its id to object_id."
       },
       "event": [
         {
           "listen": "test",
           "script": {
+            "type": "text/javascript",
             "exec": [
-              "const response = pm.response.json();",
-            "if (response.id) {",
-            "  pm.collectionVariables.set('object_id', response.id);",
-              "}"
-            ],
-            "type": "text/javascript"
+              "pm.test('Upload succeeds', function () { pm.response.to.have.status(201); });",
+              "const data = pm.response.json();",
+              "if (data.id) pm.collectionVariables.set('object_id', data.id);"
+            ]
           }
+        }
+      ],
+      "response": [
+        {
+          "name": "Object uploaded",
+          "status": "Created",
+          "code": 201,
+          "_postman_previewlanguage": "json",
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "cookie": [],
+          "body": "{\n  \"id\": \"<object-id>\",\n  \"name\": \"sample-upload.txt\",\n  \"content_type\": \"text/plain\",\n  \"size_bytes\": 42,\n  \"checksum\": \"<sha256>\",\n  \"chunk_count\": 1,\n  \"status\": \"available\",\n  \"owner_id\": \"<user-id>\",\n  \"owner_username\": \"admin\",\n  \"custom_metadata\": {\n    \"project\": \"CloudWeave\",\n    \"environment\": \"demo\"\n  },\n  \"created_at\": \"2026-01-01T00:00:00Z\",\n  \"updated_at\": \"2026-01-01T00:00:00Z\"\n}"
         }
       ]
     },
@@ -64,8 +219,20 @@
       "request": {
         "method": "GET",
         "header": [],
-        "url": "{{base_url}}/api/v1/objects?offset=0&limit=100"
-      }
+        "url": "{{base_url}}/api/v1/objects?offset=0&limit=100",
+        "description": "Admins see all objects by default; standard users see their own."
+      },
+      "response": [
+        {
+          "name": "Object list",
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "cookie": [],
+          "body": "{\n  \"items\": [],\n  \"total\": 0\n}"
+        }
+      ]
     },
     {
       "name": "Get Object Metadata",
@@ -73,37 +240,62 @@
         "method": "GET",
         "header": [],
         "url": "{{base_url}}/api/v1/objects/{{object_id}}/metadata"
-      }
+      },
+      "response": [
+        {
+          "name": "Object metadata",
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "cookie": [],
+          "body": "{\n  \"id\": \"<object-id>\",\n  \"name\": \"sample-upload.txt\",\n  \"content_type\": \"text/plain\",\n  \"size_bytes\": 42,\n  \"checksum\": \"<sha256>\",\n  \"chunk_count\": 1,\n  \"status\": \"available\",\n  \"owner_id\": \"<user-id>\",\n  \"owner_username\": \"admin\",\n  \"custom_metadata\": {},\n  \"created_at\": \"2026-01-01T00:00:00Z\",\n  \"updated_at\": \"2026-01-01T00:00:00Z\",\n  \"chunks\": [\n    {\n      \"id\": \"<chunk-id>\",\n      \"chunk_index\": 0,\n      \"size_bytes\": 42,\n      \"checksum\": \"<sha256>\",\n      \"status\": \"stored\",\n      \"replicas\": [\n        { \"worker_id\": \"worker1\", \"status\": \"stored\", \"verified_at\": \"2026-01-01T00:00:00Z\" },\n        { \"worker_id\": \"worker2\", \"status\": \"stored\", \"verified_at\": \"2026-01-01T00:00:00Z\" }\n      ]\n    }\n  ]\n}"
+        }
+      ]
     },
     {
       "name": "Patch Object Metadata",
       "request": {
         "method": "PATCH",
-        "header": [
-          {
-            "key": "Content-Type",
-            "value": "application/json"
-          }
-        ],
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"custom_metadata\": {\n    \"status\": \"approved\",\n    \"reviewer\": \"Pardhiv\"\n  }\n}",
-          "options": {
-            "raw": {
-              "language": "json"
-            }
-          }
+          "raw": "{\n  \"custom_metadata\": {\n    \"environment\": \"production\",\n    \"reviewer\": \"demo\"\n  }\n}",
+          "options": { "raw": { "language": "json" } }
         },
         "url": "{{base_url}}/api/v1/objects/{{object_id}}/metadata"
-      }
+      },
+      "response": [
+        {
+          "name": "Metadata updated",
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "cookie": [],
+          "body": "{\n  \"id\": \"<object-id>\",\n  \"name\": \"sample-upload.txt\",\n  \"content_type\": \"text/plain\",\n  \"size_bytes\": 42,\n  \"checksum\": \"<sha256>\",\n  \"chunk_count\": 1,\n  \"status\": \"available\",\n  \"owner_id\": \"<user-id>\",\n  \"owner_username\": \"admin\",\n  \"custom_metadata\": {\n    \"environment\": \"production\",\n    \"reviewer\": \"demo\"\n  },\n  \"created_at\": \"2026-01-01T00:00:00Z\",\n  \"updated_at\": \"2026-01-01T00:00:00Z\",\n  \"chunks\": [\n    {\n      \"id\": \"<chunk-id>\",\n      \"chunk_index\": 0,\n      \"size_bytes\": 42,\n      \"checksum\": \"<sha256>\",\n      \"status\": \"stored\",\n      \"replicas\": [\n        { \"worker_id\": \"worker1\", \"status\": \"stored\", \"verified_at\": \"2026-01-01T00:00:00Z\" },\n        { \"worker_id\": \"worker2\", \"status\": \"stored\", \"verified_at\": \"2026-01-01T00:00:00Z\" }\n      ]\n    }\n  ]\n}"
+        }
+      ]
     },
     {
       "name": "Download Object",
       "request": {
         "method": "GET",
         "header": [],
-        "url": "{{base_url}}/api/v1/objects/{{object_id}}"
-      }
+        "url": "{{base_url}}/api/v1/objects/{{object_id}}",
+        "description": "Returns the original file bytes, not JSON. Use Postman's Save Response option to save the downloaded file."
+      },
+      "response": [
+        {
+          "name": "File bytes",
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "text",
+          "header": [{ "key": "Content-Type", "value": "application/octet-stream" }],
+          "cookie": [],
+          "body": ""
+        }
+      ]
     },
     {
       "name": "Delete Object",
@@ -111,7 +303,17 @@
         "method": "DELETE",
         "header": [],
         "url": "{{base_url}}/api/v1/objects/{{object_id}}"
-      }
+      },
+      "response": [
+        {
+          "name": "Object deleted",
+          "status": "No Content",
+          "code": 204,
+          "header": [],
+          "cookie": [],
+          "body": ""
+        }
+      ]
     }
   ]
 }

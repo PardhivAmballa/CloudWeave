@@ -8,11 +8,15 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_current_user
+from app.db.models import User
 from app.db.session import get_db
 from app.schemas.metadata import MetadataPatchRequest, ObjectMetadataOut
 from app.schemas.objects import ObjectListOut, ObjectOut
+from app.services.auth_service import AuthService
 from app.services.metadata_service import MetadataService
 from app.services.object_service import ObjectService
+from shared.constants import ROLE_ADMIN
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +40,7 @@ def _format_content_disposition(name: str) -> str:
 def upload_object(
     file: UploadFile = File(...),
     metadata: str | None = Form(default=None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     custom_metadata = {}
@@ -53,6 +58,7 @@ def upload_object(
         content_type=file.content_type,
         stream=file.file,
         custom_metadata=custom_metadata,
+        owner_id=current_user.id,
     )
 
 
@@ -60,15 +66,24 @@ def upload_object(
 def list_objects(
     offset: int = Query(default=0, ge=0, description="Pagination offset"),
     limit: int = Query(default=100, ge=1, le=1000, description="Pagination limit"),
+    mine: bool = Query(default=False, description="List only objects owned by current user"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    items, total = ObjectService(db).list(offset, limit)
+    owner_filter = None if (current_user.role == ROLE_ADMIN and not mine) else current_user.id
+    items, total = ObjectService(db).list(offset, limit, owner_id=owner_filter)
     return ObjectListOut(items=items, total=total)
 
 
 @router.get("/{object_id}")
-def download_object(object_id: str, db: Session = Depends(get_db)):
+def download_object(
+    object_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     service = ObjectService(db)
+    obj = service.get(object_id)
+    AuthService.ensure_object_access(current_user, obj)
     obj, data_iter = service.download(object_id)
     return StreamingResponse(
         data_iter,
@@ -78,20 +93,37 @@ def download_object(object_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/{object_id}/metadata", response_model=ObjectMetadataOut)
-def get_object_metadata(object_id: str, db: Session = Depends(get_db)):
-    return MetadataService(db).get_object_metadata(object_id)
+def get_object_metadata(
+    object_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    obj = MetadataService(db).get_object_metadata(object_id)
+    AuthService.ensure_object_access(current_user, obj)
+    return obj
 
 
 @router.patch("/{object_id}/metadata", response_model=ObjectMetadataOut)
 def patch_object_metadata(
     object_id: str,
     body: MetadataPatchRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return MetadataService(db).patch_custom_metadata(object_id, body.custom_metadata)
+    meta_service = MetadataService(db)
+    obj = meta_service.get_object_metadata(object_id)
+    AuthService.ensure_object_access(current_user, obj)
+    return meta_service.patch_custom_metadata(object_id, body.custom_metadata)
 
 
 @router.delete("/{object_id}", status_code=204)
-def delete_object(object_id: str, db: Session = Depends(get_db)):
-    ObjectService(db).delete(object_id)
+def delete_object(
+    object_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    service = ObjectService(db)
+    obj = service.get(object_id)
+    AuthService.ensure_object_access(current_user, obj)
+    service.delete(object_id)
     return Response(status_code=204)

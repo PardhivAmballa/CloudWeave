@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from shared.exceptions import (
+    AuthenticationError,
     ChecksumMismatchError,
     ChunkNotFoundError,
     CloudWeaveError,
@@ -14,6 +15,7 @@ from shared.exceptions import (
     NoHealthyWorkersError,
     ObjectIntegrityError,
     ObjectNotFoundError,
+    PermissionDeniedError,
     WorkerNotFoundError,
     WorkerUnavailableError,
 )
@@ -23,6 +25,8 @@ logger = logging.getLogger(__name__)
 __all__ = ["CloudWeaveError", "install_exception_handlers"]
 
 _STATUS_BY_EXCEPTION: dict[type[Exception], int] = {
+    AuthenticationError: 401,
+    PermissionDeniedError: 403,
     ObjectNotFoundError: 404,
     ChunkNotFoundError: 404,
     WorkerNotFoundError: 404,

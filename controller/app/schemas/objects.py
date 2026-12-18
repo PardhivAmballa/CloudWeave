@@ -25,6 +25,8 @@ class ObjectOut(BaseModel):
     checksum: str | None = None
     chunk_count: int
     status: str
+    owner_id: str | None = None
+    owner_username: str | None = None
     custom_metadata: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime | None = None

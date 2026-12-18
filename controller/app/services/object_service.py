@@ -45,6 +45,7 @@ class ObjectService:
         content_type: str | None,
         stream: BinaryIO,
         custom_metadata: dict | None = None,
+        owner_id: str | None = None,
     ) -> StoredObject:
         """Chunk the stream, store replicas across workers, then mark the object available."""
         healthy_workers = self.registry.get_healthy_workers()
@@ -60,6 +61,7 @@ class ObjectService:
             content_type=content_type or "application/octet-stream",
             status=OBJECT_STATUS_UPLOADING,
             custom_metadata=custom_metadata or {},
+            owner_id=owner_id,
         )
 
         stored_chunk_ids: list[str] = []
@@ -199,8 +201,13 @@ class ObjectService:
             raise ObjectNotFoundError(object_id)
         return obj
 
-    def list(self, offset: int = 0, limit: int = 100) -> tuple[list[StoredObject], int]:
-        return self.objects.list(offset, limit)
+    def list(
+        self,
+        offset: int = 0,
+        limit: int = 100,
+        owner_id: str | None = None,
+    ) -> tuple[list[StoredObject], int]:
+        return self.objects.list(offset, limit, owner_id=owner_id)
 
     def delete(self, object_id: str) -> None:
         """Delete chunks from workers, then remove metadata."""

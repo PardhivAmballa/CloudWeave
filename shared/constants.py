@@ -31,3 +31,8 @@ REPLICA_STATUS_PENDING: str = "pending"
 REPLICA_STATUS_STORED: str = "stored"
 REPLICA_STATUS_CORRUPT: str = "corrupt"
 REPLICA_STATUS_MISSING: str = "missing"
+
+# User roles for RBAC
+ROLE_USER: str = "user"
+ROLE_ADMIN: str = "admin"
+VALID_ROLES: tuple[str, ...] = (ROLE_USER, ROLE_ADMIN)

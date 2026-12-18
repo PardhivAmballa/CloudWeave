@@ -47,3 +47,11 @@ class InvalidRequestError(CloudWeaveError):
 
 class ObjectIntegrityError(CloudWeaveError):
     """Reconstructed object fails size or checksum validation."""
+
+
+class AuthenticationError(CloudWeaveError):
+    """Authentication failed or credentials/token are invalid."""
+
+
+class PermissionDeniedError(CloudWeaveError):
+    """Authenticated user lacks permission for the requested resource."""

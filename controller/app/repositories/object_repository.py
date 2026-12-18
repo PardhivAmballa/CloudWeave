@@ -28,6 +28,7 @@ class ObjectRepository:
         chunk_count: int = 0,
         custom_metadata: dict | None = None,
         status: str = OBJECT_STATUS_UPLOADING,
+        owner_id: str | None = None,
     ) -> StoredObject:
         """Create a new stored object record in the database."""
         # Generate new UUID if object_id is not provided
@@ -41,6 +42,7 @@ class ObjectRepository:
             chunk_count=chunk_count,
             custom_metadata=custom_metadata or {},
             status=status,
+            owner_id=owner_id,
         )
         self.db.add(obj)
         self.db.commit()
@@ -48,22 +50,34 @@ class ObjectRepository:
         return obj
 
     def get(self, object_id: str) -> StoredObject | None:
-        """Fetch an object with its full chunks, replicas, and worker relations eagerly loaded."""
-        # Query object with nested joined loads for chunks, replicas, and workers
+        """Fetch an object with its owner, chunks, replicas, and worker relations eagerly loaded."""
+        # Query object with nested joined loads for owner, chunks, replicas, and workers
         return (
             self.db.query(StoredObject)
             .options(
+                joinedload(StoredObject.owner),
                 joinedload(StoredObject.chunks)
                 .joinedload(Chunk.replicas)
-                .joinedload(ChunkReplica.worker)
+                .joinedload(ChunkReplica.worker),
             )
             .filter(StoredObject.id == object_id)
             .first()
         )
 
-    def list(self, offset: int = 0, limit: int = 100) -> tuple[list[StoredObject], int]:
+    def list(
+        self,
+        offset: int = 0,
+        limit: int = 100,
+        owner_id: str | None = None,
+    ) -> tuple[list[StoredObject], int]:
         """Fetch a paginated list of objects ordered by creation date descending."""
-        query = self.db.query(StoredObject).order_by(StoredObject.created_at.desc())
+        query = (
+            self.db.query(StoredObject)
+            .options(joinedload(StoredObject.owner))
+            .order_by(StoredObject.created_at.desc())
+        )
+        if owner_id is not None:
+            query = query.filter(StoredObject.owner_id == owner_id)
         total = query.count()
         items = query.offset(offset).limit(limit).all()
         return items, total

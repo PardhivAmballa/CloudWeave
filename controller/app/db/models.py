@@ -9,15 +9,35 @@ Defines the relational schema:
 """
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, JSON, String, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, JSON, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 from shared.constants import (
     OBJECT_STATUS_UPLOADING,
     REPLICA_STATUS_STORED,
+    ROLE_USER,
     WORKER_STATUS_ACTIVE,
 )
+
+
+class User(Base):
+    """
+    User account database entity for authentication and role-based access control.
+    """
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(String(16), default=ROLE_USER)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    objects: Mapped[list["StoredObject"]] = relationship(back_populates="owner")
 
 
 class Worker(Base):
@@ -53,15 +73,23 @@ class StoredObject(Base):
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(16), default=OBJECT_STATUS_UPLOADING)
     custom_metadata: Mapped[dict] = mapped_column(JSON, default=dict)
+    owner_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
+    owner: Mapped[User | None] = relationship(back_populates="objects")
     # 1-to-many relationship: An object is composed of ordered chunks
     chunks: Mapped[list["Chunk"]] = relationship(
         back_populates="object", cascade="all, delete-orphan", order_by="Chunk.chunk_index"
     )
+
+    @property
+    def owner_username(self) -> str | None:
+        return self.owner.username if self.owner else None
 
 
 class Chunk(Base):

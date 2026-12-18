@@ -42,6 +42,13 @@ class Settings(BaseSettings):
     # Shared secret header token for internal controller <-> worker communication
     internal_api_token: str = "change-me"
 
+    # Authentication & RBAC settings
+    auth_secret_key: str = "change-me-auth-secret-key"
+    auth_token_expire_minutes: int = 1440
+    default_admin_username: str = "admin"
+    default_admin_password: str = "admin123"
+    allow_self_registration: bool = True
+
 
 @lru_cache
 def get_settings() -> Settings:

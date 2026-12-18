@@ -1,6 +1,6 @@
 # CloudWeave — Mini Distributed Cloud Object Store
 
-CloudWeave is a fault-tolerant distributed cloud object store built with Python 3.12, FastAPI, PostgreSQL, and Docker Compose. It stores arbitrary binary files (documents, images, videos, audio, compressed archives) by splitting them into **1 MB chunks** and replicating each chunk across 4 persistent worker nodes with a strict **replication factor of 2**.
+CloudWeave is a fault-tolerant distributed cloud object store built with Python 3.12, FastAPI, PostgreSQL, and Docker Compose. It stores arbitrary binary files by splitting them into **1 MB chunks**, replicating each chunk across 4 persistent worker nodes with a **replication factor of 2**, and protecting client operations with **username/password authentication and role-based access control (`user` and `admin`)**.
 
 ---
 
@@ -9,7 +9,7 @@ CloudWeave is a fault-tolerant distributed cloud object store built with Python 
 ```text
             ┌─────────┐   REST API (/api/v1)   ┌──────────────────────┐    SQL     ┌────────────┐
   client ──▶│  CLI /  │───────────────────────▶│      controller      │───────────▶│ PostgreSQL │
-            │ scripts │                        │ (FastAPI, metadata,  │ (port 5432)└────────────┘
+            │ scripts │   Bearer JWT Auth      │ (FastAPI, auth/RBAC, │ (port 5432)└────────────┘
             └─────────┘                        │  placement, repair)  │
                                                └──────────┬───────────┘
                                          internal HTTP    │  ▲ register / heartbeat (5s)
@@ -18,42 +18,33 @@ CloudWeave is a fault-tolerant distributed cloud object store built with Python 
                                  worker1     worker2   worker3  worker4   (persistent /data/chunks)
 ```
 
-- **Controller (`controller`, port 8000)**: Coordinates upload chunking, download reassembly, least-loaded placement, worker registry, background health monitoring, under-replication healing, and metadata persistence.
+- **Controller (`controller`, port 8000)**: Coordinates authentication & RBAC (`users` and `objects.owner_id`), upload chunking, download reassembly, least-loaded placement, worker registry, background health monitoring, under-replication healing, and metadata persistence.
 - **Workers (`worker1` to `worker4`, port 8001 internal)**: 4 autonomous storage nodes that persist chunk files on independent volumes (`/data/chunks`), send periodic heartbeats (every 5s), and serve internal chunk transfer requests.
-- **PostgreSQL (`postgres`, port 5432)**: Relational metadata database storing object records, chunk hashes, replica locations, and worker nodes.
+- **PostgreSQL (`postgres`, port 5432)**: Relational metadata database storing user accounts, object records (with owner attribution), chunk hashes, replica locations, and worker nodes.
 
 ---
 
 ## 2. Prerequisites (Windows / PowerShell)
 
-Before setting up CloudWeave, make sure you have:
 1. **Docker Desktop for Windows** (with WSL2 backend enabled and running).
 2. **Python 3.10+** installed on Windows and added to your `PATH`.
-3. A terminal: **PowerShell** (recommended) or **Command Prompt (cmd)**.
+3. A terminal: **PowerShell** (recommended) or **Command Prompt (`cmd`)**.
 
 ---
 
-## 3. Quick Setup from Scratch (Step-by-Step)
+## 3. Quick Setup from Scratch
 
-### Step 1: Clone and Navigate to Project Directory
+### Step 1: Navigate to Project Directory
 
-Open PowerShell and navigate to the project root:
 ```powershell
 cd C:\Users\<YourUser>\...\CloudWeave
 ```
 
 ### Step 2: Set Up Python Virtual Environment (Local Host)
 
-Create and activate a virtual environment for the client CLI and test tools:
-
 ```powershell
-# Create virtual environment
 python -m venv venv
-
-# Activate virtual environment in PowerShell
 .\venv\Scripts\Activate.ps1
-
-# Install requirements (includes httpx, pytest, pydantic, etc.)
 pip install -r requirements.txt
 ```
 
@@ -61,15 +52,19 @@ pip install -r requirements.txt
 
 ### Step 3: Configure Environment File
 
-Ensure `.env` exists in the repository root:
+Ensure `.env` exists in the repository root (copy from `.env.example` if needed):
+
 ```powershell
 Copy-Item .env.example .env -Force
 ```
-*(The default settings in `.env` are pre-configured to work out of the box).*
+
+Key auth variables (with defaults configured in `.env.example` and `deploy/docker-compose.yml`):
+- `AUTH_SECRET_KEY`: Signing secret for Bearer tokens.
+- `AUTH_TOKEN_EXPIRE_MINUTES`: Token lifetime in minutes (default `1440`).
+- `DEFAULT_ADMIN_USERNAME` / `DEFAULT_ADMIN_PASSWORD`: Default bootstrap admin account (`admin` / `admin123` by default; change before production use).
+- `ALLOW_SELF_REGISTRATION`: Enables `register` for standard `user` accounts (`true` by default).
 
 ### Step 4: Build and Start the Cluster with Docker Compose
-
-Build the container images and start all 6 containers (`postgres`, `controller`, and `worker1` through `worker4`):
 
 ```powershell
 docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
@@ -77,14 +72,8 @@ docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
 
 ### Step 5: Verify Cluster Health
 
-Check that all 6 containers are running and healthy:
 ```powershell
 docker compose --env-file .env -f deploy/docker-compose.yml ps
-```
-
-You can also check the cluster status directly via the client CLI:
-```powershell
-python -m client.cli cluster
 ```
 
 The controller web endpoints are available at:
@@ -93,47 +82,67 @@ The controller web endpoints are available at:
 
 ---
 
-## 4. Running the 6 Required Demonstrations
+## 4. Authentication & Roles (`user` vs `admin`)
 
-An automated runner script is provided under `scripts/demo.py` to demonstrate and verify all 6 required project specifications:
+All client endpoints under `/api/v1/objects`, `/api/v1/cluster`, and `/api/v1/auth/me` require a Bearer token obtained via login.
 
-```powershell
-python scripts/demo.py
-```
-
-### Demonstration Scenarios Covered:
-
-1. **Object Storage (`demo 1`)**: Uploads an arbitrary binary file and downloads it back, verifying byte-for-byte SHA-256 match.
-2. **Chunking & Distribution (`demo 2`)**: Uploads a > 1 MB file (2.5 MB), verifies splitting into 1 MB chunks and fair distribution across workers.
-3. **Replication (`demo 3`)**: Inspects chunk metadata to prove each chunk has exactly 2 copies residing on distinct worker nodes.
-4. **Metadata Management (`demo 4`)**: Uploads custom metadata, retrieves it, and updates/patches metadata in-place via `PATCH` without re-uploading file bytes.
-5. **Worker Failure & Recovery (`demo 5`)**: Uploads a dedicated test object with replicas on `worker2`, displays initial worker health and replica locations, stops `worker2` via `docker stop worker2`, polls health monitor until failure is detected (`worker2` marked unhealthy), displays during-failure state and successfully downloads/verifies the object via surviving replicas, waits for replication reconciliation to restore 2 usable copies per chunk on surviving healthy workers, restarts `worker2` via `docker start worker2`, polls until `worker2` re-registers as active, and cleans up the temporary demonstration object.
-6. **Data Integrity & Corruption Repair (`demo 6`)**: Uploads a dedicated test object, identifies the first-queried replica deterministically, records initial on-disk SHA-256 checksum, intentionally corrupts the chunk file on the target worker's disk and verifies checksum mismatch, downloads the object via the client API to demonstrate corruption detection and seamless fallback to a valid replica, verifies that read-repair restores the corrupted worker replica to its valid on-disk SHA-256 and `stored` status, and cleans up the temporary demonstration object.
-
-You can also run any specific scenario individually:
-```powershell
-python scripts/demo.py --demo 1
-python scripts/demo.py --demo 5
-```
+- **Standard User (`user`)**:
+  - Can register (when self-registration is enabled) and log in.
+  - Can upload files, list their own uploaded files, view file details/metadata, update metadata, download, delete their own files, and view cluster status.
+  - Cannot view or modify another user's objects (`403 Forbidden`) and cannot access admin routes (`403 Forbidden`).
+- **Administrator (`admin`)**:
+  - Has all standard file capabilities (upload, list, view, download, update metadata, delete, cluster status).
+  - Can view and manage objects across all users (or filter to their own with `--mine` / `mine=true`).
+  - Has privileged user management endpoints (`/api/v1/admin/users`) to list accounts and create `user` or `admin` accounts, with additional admin cluster operations planned next.
 
 ---
 
-## 5. Client CLI Usage (Interactive)
+## 5. Client CLI Usage
 
-The command-line interface is available via `python -m client.cli`:
+### Interactive Mode (Recommended)
+
+Launch the interactive login dashboard by running the CLI with no subcommands (or `interactive`):
 
 ```powershell
-# Upload an object with custom JSON metadata
-python -m client.cli upload .\README.md --metadata '{"author":"Pardhiv","project":"CloudWeave"}'
+python -m client.cli
+```
 
-# List all stored objects
+1. **Login or Register** with username and password (password input is masked, and the active session is saved locally in `~/.cloudweave/session.json`).
+2. After login, use the numbered menu to:
+   - View your files (or all users' files as `admin`) in a formatted table
+   - Upload files with optional custom JSON metadata
+   - View file details, metadata, and chunk replica layout (selecting by row `#` or Object ID)
+   - Download files, update metadata in-place, or delete files
+   - Inspect cluster status
+   - Manage users (`admin` role only)
+
+### Scriptable Subcommands
+
+```powershell
+# Register a new standard user account
+python -m client.cli register --username alice
+
+# Login (saves Bearer token to ~/.cloudweave/session.json)
+python -m client.cli login --username alice
+python -m client.cli login --username admin
+
+# Check current authenticated user
+python -m client.cli whoami
+
+# Upload an object with custom JSON metadata
+python -m client.cli upload .\README.md --metadata '{"author":"alice","project":"CloudWeave"}'
+
+# List stored objects (admins can add --mine to see only their own objects)
 python -m client.cli list
 
-# View complete metadata and chunk locations for an object
+# View formatted object details and chunk replica locations
+python -m client.cli view <OBJECT_ID>
+
+# View raw JSON metadata for an object
 python -m client.cli metadata <OBJECT_ID>
 
 # Modify metadata in-place without re-uploading file chunks
-python -m client.cli patch-metadata <OBJECT_ID> '{"status":"approved","reviewer":"Pardhiv"}'
+python -m client.cli patch-metadata <OBJECT_ID> '{"status":"approved"}'
 
 # Download and reassemble an object
 python -m client.cli download <OBJECT_ID> .\downloaded_file.bin
@@ -143,17 +152,35 @@ python -m client.cli delete <OBJECT_ID>
 
 # Query cluster health and active workers
 python -m client.cli cluster
+
+# Admin-only: list or create user accounts
+python -m client.cli users list
+python -m client.cli users create --username bob --role user
+python -m client.cli users create --username ops_admin --role admin
+
+# Clear saved local session
+python -m client.cli logout
 ```
+
+### Postman Collection
+
+Import [`postman/CloudWeave.postman_collection.json`](postman/CloudWeave.postman_collection.json) into Postman. The collection is intentionally flat. Send **Login** first; it stores the Bearer token automatically. The local bootstrap account defaults to `admin` / `admin123`. For **Upload Object**, choose a file manually in `Body → form-data → file`; the upload response automatically saves its object ID for the metadata, download, and delete requests. Admin requests require an admin login.
 
 ---
 
-## 6. Running the Automated Test Suite
+## 6. Automated Test Suite & CI/CD
 
-Run unit and integration tests using pytest:
+Run the full automated test suite locally (runs isolated using SQLite, FastAPI `TestClient`, and in-memory workers—no live Docker cluster required):
 
 ```powershell
-python -m pytest tests/
+python -m pytest tests/ -v
 ```
+
+### CI/CD Automation
+
+Every push and pull request triggers [`.github/workflows/ci.yml`](file:///c:/Users/Pardh/.antigravity-ide/CloudWeave/.github/workflows/ci.yml), which automatically:
+1. Installs dependencies and runs `python -m pytest tests/ -v`.
+2. Validates `deploy/docker-compose.yml` and builds the `controller` and `worker` Docker images.
 
 ---
 
@@ -169,7 +196,7 @@ docker compose --env-file .env -f deploy/docker-compose.yml down -v
 
 ---
 
-## 8. Documentation & Project Report
+## 8. Technical Documentation
 
-The complete academic project report is located at:
+The detailed architecture and API specification document is located at:
 - **[docs/CloudWeave.md](file:///c:/Users/Pardh/.antigravity-ide/CloudWeave/docs/CloudWeave.md)**

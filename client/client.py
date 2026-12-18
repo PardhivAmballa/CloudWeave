@@ -8,9 +8,67 @@ import httpx
 
 
 class CloudWeaveClient:
-    def __init__(self, base_url: str = "http://localhost:8000", timeout: float = 60.0) -> None:
+    def __init__(
+        self,
+        base_url: str = "http://localhost:8000",
+        timeout: float = 60.0,
+        token: str | None = None,
+        http_client: httpx.Client | None = None,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
-        self._http = httpx.Client(base_url=self.base_url, timeout=timeout)
+        self._owns_http = http_client is None
+        self._http = http_client or httpx.Client(base_url=self.base_url, timeout=timeout)
+        self.token: str | None = None
+        if token:
+            self.set_token(token)
+
+    def set_token(self, token: str | None) -> None:
+        """Attach or clear the Bearer authentication token."""
+        self.token = token
+        if token:
+            self._http.headers["Authorization"] = f"Bearer {token}"
+        else:
+            self._http.headers.pop("Authorization", None)
+
+    def clear_token(self) -> None:
+        """Remove any configured Bearer token."""
+        self.set_token(None)
+
+    def register(self, username: str, password: str) -> dict:
+        resp = self._http.post(
+            "/api/v1/auth/register",
+            json={"username": username, "password": password},
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    def login(self, username: str, password: str) -> dict:
+        resp = self._http.post(
+            "/api/v1/auth/login",
+            json={"username": username, "password": password},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        self.set_token(data["access_token"])
+        return data
+
+    def me(self) -> dict:
+        resp = self._http.get("/api/v1/auth/me")
+        resp.raise_for_status()
+        return resp.json()
+
+    def list_users(self) -> list[dict]:
+        resp = self._http.get("/api/v1/admin/users")
+        resp.raise_for_status()
+        return resp.json()
+
+    def create_user(self, username: str, password: str, role: str = "user") -> dict:
+        resp = self._http.post(
+            "/api/v1/admin/users",
+            json={"username": username, "password": password, "role": role},
+        )
+        resp.raise_for_status()
+        return resp.json()
 
     def upload(self, path: Path | str, metadata: dict[str, Any] | None = None) -> dict:
         path = Path(path)
@@ -57,8 +115,11 @@ class CloudWeaveClient:
             dest_path.write_bytes(content)
         return content
 
-    def list_objects(self, offset: int = 0, limit: int = 100) -> dict:
-        resp = self._http.get(f"/api/v1/objects?offset={offset}&limit={limit}")
+    def list_objects(self, offset: int = 0, limit: int = 100, mine: bool = False) -> dict:
+        params: dict[str, Any] = {"offset": offset, "limit": limit}
+        if mine:
+            params["mine"] = "true"
+        resp = self._http.get("/api/v1/objects", params=params)
         resp.raise_for_status()
         return resp.json()
 
@@ -90,4 +151,5 @@ class CloudWeaveClient:
         return resp.json()
 
     def close(self) -> None:
-        self._http.close()
+        if self._owns_http:
+            self._http.close()
