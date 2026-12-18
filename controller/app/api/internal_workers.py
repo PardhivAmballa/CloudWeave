@@ -10,6 +10,8 @@ All endpoints require the internal secret token in the X-Internal-Token header.
 from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_control_plane
+from app.cluster.consensus import ControlPlaneCoordinator
 from app.cluster.registry import WorkerRegistry
 from app.core.config import get_settings
 from app.db.models import Chunk, ChunkReplica
@@ -40,25 +42,33 @@ router = APIRouter(
 
 
 @router.post("/register", response_model=WorkerInfo)
-def register_worker(registration: WorkerRegistration, db: Session = Depends(get_db)):
+def register_worker(
+    registration: WorkerRegistration,
+    db: Session = Depends(get_db),
+    control_plane: ControlPlaneCoordinator = Depends(get_control_plane),
+):
     """
     Register a worker node with the controller.
     
     Records or updates worker address, capacity, and status in the database.
     """
     # Save worker registration details in the registry
-    return WorkerRegistry(db).register(registration)
+    return WorkerRegistry(db, control_plane=control_plane).register(registration)
 
 
 @router.post("/heartbeat", status_code=204)
-def worker_heartbeat(heartbeat: WorkerHeartbeat, db: Session = Depends(get_db)):
+def worker_heartbeat(
+    heartbeat: WorkerHeartbeat,
+    db: Session = Depends(get_db),
+    control_plane: ControlPlaneCoordinator = Depends(get_control_plane),
+):
     """
     Process periodic heartbeat ping from a worker node.
     
     Updates the worker's last_heartbeat timestamp and used disk bytes.
     """
     # Update heartbeat timestamp and disk usage in DB
-    WorkerRegistry(db).heartbeat(heartbeat)
+    WorkerRegistry(db, control_plane=control_plane).heartbeat(heartbeat)
 
 
 @router.get("", response_model=list[WorkerInfo])

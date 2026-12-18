@@ -2,13 +2,14 @@
 from fastapi.testclient import TestClient
 
 from raft.main import create_app
+from raft.storage import InMemoryRaftStorage
 
 
 class IdleTransport:
-    async def send_request_vote(self, peer_id, request):
+    async def send_request_vote(self, peer_id: str, request):
         return None
 
-    async def send_append_entries(self, peer_id, request):
+    async def send_append_entries(self, peer_id: str, request):
         return None
 
     async def close(self) -> None:
@@ -23,6 +24,7 @@ def build_client() -> TestClient:
             peers=peers,
             shared_token="test-raft-token",
             transport=IdleTransport(),
+            storage=InMemoryRaftStorage(),
         )
     )
 
@@ -51,3 +53,35 @@ def test_vote_rpc_requires_valid_peer_token():
     assert unauthorized.status_code == 401
     assert authorized.status_code == 200
     assert authorized.json() == {"term": 1, "vote_granted": True}
+
+
+def test_committed_log_entries_require_peer_token_and_are_readable():
+    with build_client() as client:
+        unauthorized = client.get("/raft/entries")
+        append = client.post(
+            "/raft/append-entries",
+            headers={"X-Raft-Token": "test-raft-token"},
+            json={
+                "term": 1,
+                "leader_id": "raft2",
+                "entries": [
+                    {
+                        "index": 1,
+                        "term": 1,
+                        "command_id": "registration-1",
+                        "kind": "worker.register",
+                        "payload": {"worker_id": "worker1"},
+                    }
+                ],
+                "leader_commit": 1,
+            },
+        )
+        entries = client.get(
+            "/raft/entries",
+            headers={"X-Raft-Token": "test-raft-token"},
+        )
+
+    assert unauthorized.status_code == 401
+    assert append.status_code == 200
+    assert entries.json()["commit_index"] == 1
+    assert entries.json()["entries"][0]["command_id"] == "registration-1"

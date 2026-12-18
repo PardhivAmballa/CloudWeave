@@ -41,12 +41,38 @@ class ConflictError(CloudWeaveError):
     """The request conflicts with current state."""
 
 
+class UploadConflictError(ConflictError):
+    """An upload duplicates existing content or collides with an existing filename."""
+
+    def __init__(
+        self,
+        conflict_type: str,
+        existing_object_id: str,
+        existing_name: str,
+    ) -> None:
+        self.conflict_type = conflict_type
+        self.existing_object_id = existing_object_id
+        self.existing_name = existing_name
+        super().__init__(
+            f"Upload {conflict_type.replace('_', ' ')}: "
+            f"'{existing_name}' already exists as object {existing_object_id}"
+        )
+
+
 class InvalidRequestError(CloudWeaveError):
     """The request is invalid or malformed."""
 
 
 class ObjectIntegrityError(CloudWeaveError):
     """Reconstructed object fails size or checksum validation."""
+
+
+class ControlPlaneUnavailableError(CloudWeaveError):
+    """The Raft majority is unavailable or a committed entry cannot be applied."""
+
+
+class ControlPlaneFencedError(CloudWeaveError):
+    """A control-plane operation carries a stale Raft term."""
 
 
 class AuthenticationError(CloudWeaveError):

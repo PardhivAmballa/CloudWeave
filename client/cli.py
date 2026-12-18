@@ -170,6 +170,69 @@ def _resolve_object_id(raw: str, cached_items: list[dict[str, Any]]) -> str:
     return choice
 
 
+def _upload_with_prompts(
+    client: CloudWeaveClient,
+    path: Path,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Resolve server-reported duplicate and filename conflicts interactively."""
+    duplicate_action = None
+    name_conflict_action = None
+    while True:
+        try:
+            result = client.upload(
+                path,
+                metadata=metadata,
+                duplicate_action=duplicate_action,
+                name_conflict_action=name_conflict_action,
+            )
+            if result.pop("_upload_skipped", False):
+                print(f"Upload skipped; '{result['name']}' already exists.")
+                return None
+            return result
+        except httpx.HTTPStatusError as exc:
+            try:
+                body = exc.response.json()
+            except ValueError:
+                raise
+            if not isinstance(body, dict):
+                raise
+            conflict = body.get("code")
+            if conflict == "duplicate_content":
+                print(
+                    f"This content already exists as '{body.get('existing_name')}' "
+                    f"(object {body.get('existing_object_id')})."
+                )
+                while True:
+                    choice = input("Skip or keep a renamed copy? [s/k]: ").strip().lower()
+                    if choice in ("", "s", "skip"):
+                        print("Upload skipped.")
+                        return None
+                    if choice in ("k", "keep", "rename"):
+                        duplicate_action = "keep_renamed"
+                        break
+                    print("Choose 's' to skip or 'k' to keep a renamed copy.")
+                continue
+            if conflict == "filename_conflict":
+                print(
+                    f"A file named '{body.get('existing_name')}' already exists "
+                    f"(object {body.get('existing_object_id')})."
+                )
+                while True:
+                    choice = input(
+                        "Replace it or save with an indexed name? [r/n]: "
+                    ).strip().lower()
+                    if choice in ("r", "replace"):
+                        name_conflict_action = "replace"
+                        break
+                    if choice in ("", "n", "rename"):
+                        name_conflict_action = "rename"
+                        break
+                    print("Choose 'r' to replace or 'n' to save with an indexed name.")
+                continue
+            raise
+
+
 def _prompt_login(client: CloudWeaveClient) -> dict[str, Any]:
     """Prompt for username and password and authenticate."""
     username = input("Username: ").strip()
@@ -318,7 +381,9 @@ def run_interactive(client: CloudWeaveClient) -> int:
                 metadata = json.loads(meta_str) if meta_str else {}
                 if not isinstance(metadata, dict):
                     raise ValueError("Metadata must be a JSON object")
-                uploaded = client.upload(Path(path_str), metadata=metadata)
+                uploaded = _upload_with_prompts(client, Path(path_str), metadata)
+                if uploaded is None:
+                    continue
                 print(
                     f"\nUploaded '{uploaded['name']}' successfully.\n"
                     f"  Object ID : {uploaded['id']}\n"
@@ -529,8 +594,9 @@ def main(argv: list[str] | None = None, client: CloudWeaveClient | None = None) 
                 except json.JSONDecodeError as e:
                     print(f"Error parsing metadata JSON: {e}", file=sys.stderr)
                     return 1
-            result = cli_client.upload(args.path, metadata=metadata)
-            print(json.dumps(result, indent=2))
+            result = _upload_with_prompts(cli_client, args.path, metadata)
+            if result is not None:
+                print(json.dumps(result, indent=2))
 
         elif args.command == "download":
             dest = args.destination or Path(f"./downloaded_{args.object_id}")

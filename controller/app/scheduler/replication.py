@@ -12,11 +12,13 @@ import hashlib
 import logging
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from sqlalchemy.orm import Session
 
+from app.cluster.consensus import ControlPlaneCoordinator
 from app.core.config import get_settings
 from app.db.models import Chunk, StoredObject, Worker
 from app.db.session import SessionLocal
@@ -83,11 +85,13 @@ class ReplicationManager:
         placement: PlacementStrategy | None = None,
         worker_client: WorkerClient | None = None,
         clock: Callable[[], float] = time.monotonic,
+        control_plane: ControlPlaneCoordinator | None = None,
     ) -> None:
         self.session_factory = session_factory or SessionLocal
         self.settings = get_settings()
         self.placement = placement or LeastLoadedPlacement()
         self.worker_client = worker_client or WorkerClient(self.settings)
+        self.control_plane = control_plane
         self._clock = clock
         # In-memory retry/backoff bookkeeping. It is intentionally not persisted: after a
         # restart every under-replicated chunk is simply due again.
@@ -119,6 +123,27 @@ class ReplicationManager:
             logger.debug("Replication reconciliation already running; skipping this cycle")
             return result
         try:
+            fence_term = None
+            if self.control_plane is not None:
+                try:
+                    fence_term = self.control_plane.current_term()
+                    with self.session_factory() as db:
+                        self.control_plane.commit_and_apply(
+                            db,
+                            "control_plane.lease",
+                            {
+                                "holder": "controller",
+                                "term": fence_term,
+                                "issued_at": time.time(),
+                            },
+                            expected_term=fence_term,
+                        )
+                except Exception as e:
+                    logger.warning(
+                        "Replication reconciliation skipped because no valid Raft lease is available: %s",
+                        _short(e),
+                    )
+                    return result
             try:
                 under_replicated = self.find_under_replicated()
             except Exception as e:
@@ -144,7 +169,7 @@ class ReplicationManager:
             for chunk_id in due:
                 result.attempted += 1
                 try:
-                    outcome = self._repair_chunk(chunk_id)
+                    outcome = self._repair_chunk(chunk_id, fence_term)
                 except Exception as e:  # already rolled back inside _repair_chunk
                     outcome = RepairOutcome(reason=f"unexpected error: {_short(e)}")
                 result.replicas_added += outcome.replicas_added
@@ -164,7 +189,7 @@ class ReplicationManager:
 
             for chunk_id in over_replicated:
                 try:
-                    result.replicas_removed += self._trim_chunk(chunk_id)
+                    result.replicas_removed += self._trim_chunk(chunk_id, fence_term)
                 except Exception as e:
                     logger.warning("Could not trim surplus replicas for chunk %s (will retry next cycle): %s", chunk_id, _short(e))
 
@@ -198,7 +223,7 @@ class ReplicationManager:
         )
 
     # ------------------------------------------------------------------ single-chunk repair
-    def _repair_chunk(self, chunk_id: str) -> RepairOutcome:
+    def _repair_chunk(self, chunk_id: str, fence_term: int | None = None) -> RepairOutcome:
         """Bring one chunk back to the RF using its own database session."""
         rf = self.settings.replication_factor
         db = self.session_factory()
@@ -220,6 +245,8 @@ class ReplicationManager:
             data = self._read_verified_source(chunk, usable)
             if data is None:
                 return RepairOutcome(reason="no reachable source replica with a valid checksum")
+            if self.control_plane is not None and fence_term is not None:
+                self.control_plane.assert_current_term(fence_term)
 
             # Never write to a worker that already has any replica row for this chunk
             # (stored, corrupt, or on an unavailable worker): avoids duplicate records/copies.
@@ -241,6 +268,8 @@ class ReplicationManager:
             for target in ordered:
                 if added >= deficit:
                     break
+                if self.control_plane is not None and fence_term is not None:
+                    self.control_plane.assert_current_term(fence_term)
                 try:
                     self.worker_client.put_chunk(target.base_url, chunk_id, data)
                 except Exception as e:
@@ -259,10 +288,25 @@ class ReplicationManager:
                     self._discard_copy(target, chunk_id)
                     unrecorded.remove(target)
                     return RepairOutcome(replicas_added=added, satisfied=True)
-                chunks.add_replica(chunk_id, target.worker_id, status=REPLICA_STATUS_STORED)  # commits
+                if self.control_plane is not None:
+                    self.control_plane.commit_and_apply(
+                        db,
+                        "replica.add",
+                        {
+                            "chunk_id": chunk_id,
+                            "worker_id": target.worker_id,
+                            "status": REPLICA_STATUS_STORED,
+                            "size_bytes": len(data),
+                        },
+                        command_id=f"replica.add:{chunk_id}:{target.worker_id}:{uuid.uuid4()}",
+                        expected_term=fence_term,
+                    )
+                else:
+                    chunks.add_replica(chunk_id, target.worker_id, status=REPLICA_STATUS_STORED)
                 unrecorded.remove(target)
                 added += 1
-                self._bump_used_bytes(db, target.worker_id, len(data))
+                if self.control_plane is None:
+                    self._bump_used_bytes(db, target.worker_id, len(data))
                 logger.info(
                     "Restored replica of chunk %s on %s (%d/%d usable replicas)",
                     chunk_id, target.worker_id, len(usable) + added, rf,
@@ -283,7 +327,7 @@ class ReplicationManager:
         finally:
             db.close()
 
-    def _trim_chunk(self, chunk_id: str) -> int:
+    def _trim_chunk(self, chunk_id: str, fence_term: int | None = None) -> int:
         """Remove surplus copies only after at least RF healthy copies verify."""
         db = self.session_factory()
         try:
@@ -332,6 +376,22 @@ class ReplicationManager:
                     continue
                 if not self._chunk_still_wanted(db, chunk_id):
                     break
+                if self.control_plane is not None and fence_term is not None:
+                    self.control_plane.assert_current_term(fence_term)
+                    self.control_plane.commit_and_apply(
+                        db,
+                        "replica.remove",
+                        {
+                            "chunk_id": chunk_id,
+                            "worker_id": replica.worker_id,
+                            "size_bytes": chunk.size_bytes,
+                        },
+                        command_id=f"replica.remove:{chunk_id}:{replica.worker_id}:{uuid.uuid4()}",
+                        expected_term=fence_term,
+                    )
+                    removed += 1
+                    logger.info("Removed surplus replica of chunk %s from %s", chunk_id, replica.worker_id)
+                    continue
                 if not self.worker_client.delete_chunk(replica.worker.base_url, chunk_id):
                     continue
                 if chunks.remove_replica(chunk_id, replica.worker_id):

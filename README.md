@@ -1,6 +1,6 @@
 # CloudWeave — Mini Distributed Cloud Object Store
 
-CloudWeave is a fault-tolerant distributed cloud object store built with Python 3.12, FastAPI, PostgreSQL, and Docker Compose. It stores arbitrary binary files by splitting them into **1 MB chunks**, replicating each chunk across 8 persistent worker nodes with a **replication factor of 2**, and protecting client operations with **username/password authentication and role-based access control (`user` and `admin`)**. A separate three-peer Raft service demonstrates leader election.
+CloudWeave is a distributed object store built with Python 3.12, FastAPI, PostgreSQL, and Docker Compose. It stores arbitrary binary files by splitting them into **1 MB chunks**, replicating each chunk across 8 persistent worker nodes with a **replication factor of 2**, and protecting client operations with **username/password authentication and role-based access control (`user` and `admin`)**. A separate three-peer Raft group persists and replicates control-plane commands; the Raft peers are not storage workers.
 
 ---
 
@@ -9,15 +9,18 @@ CloudWeave is a fault-tolerant distributed cloud object store built with Python 
 ```text
   client ──REST──▶ controller ──SQL──▶ PostgreSQL
                        │
+                       ├── Raft control plane ──▶ raft1 ... raft3
                        └── internal HTTP ──▶ worker1 ... worker8
 
-  Separate Raft election demo: raft1 ◀──▶ raft2 ◀──▶ raft3
+  PostgreSQL stores the controller's replayed metadata projection.
 ```
 
 - **Controller (`controller`, port 8000)**: Coordinates authentication & RBAC (`users` and `objects.owner_id`), upload chunking, download reassembly, least-loaded placement, worker registry, background health monitoring, under-replication healing, and metadata persistence.
 - **Workers (`worker1` to `worker8`, port 8001 internal)**: 8 autonomous storage nodes that persist chunk files on independent volumes (`/data/chunks`), send periodic heartbeats (every 5s), and serve internal chunk transfer requests.
-- **Raft peers (`raft1` to `raft3`, port 9000 internal)**: A separate educational three-voter group demonstrating terms, majority voting, leader heartbeats, and leader failover. It does not replicate object data or gate controller operations.
+- **Raft peers (`raft1` to `raft3`, port 9000 internal)**: A separate three-voter control-plane group with durable terms, voting, and replicated commands. It gates metadata changes and reconciliation by the current leader term. It never stores object bytes.
 - **PostgreSQL (`postgres`, port 5432)**: Relational metadata database storing user accounts, object records (with owner attribution), chunk hashes, replica locations, and worker nodes.
+
+Raft persists each peer's state on its own volume and commits a command only after a majority acknowledges it. The controller replays committed entries into PostgreSQL using an applied-index cursor. This does **not** make the controller highly available: the deployment still has one controller and one PostgreSQL database.
 
 ---
 
@@ -159,6 +162,8 @@ python -m client.cli users create --username ops_admin --role admin
 python -m client.cli logout
 ```
 
+The CLI asks what to do when an upload duplicates the current user's content (skip or keep a renamed copy) or reuses a filename for different content (replace or save with an incremented name such as `report (1).txt`). REST/SDK callers receive a structured `409 Conflict` and can retry with the `duplicate_action` or `name_conflict_action` form field.
+
 ### Quick API Demo
 
 With the Docker Compose cluster running, execute the end-to-end demo:
@@ -169,7 +174,7 @@ python scripts/demo.py
 
 The script prompts for a CloudWeave password, checks chunk replication, updates metadata, verifies downloaded bytes, and deletes its temporary object. The username defaults to `admin`; set `CLOUDWEAVE_USERNAME` or pass `--username` to use another account.
 
-### Raft Leader-Election Demo
+### Raft Failover Demo
 
 The three Raft peers elect a leader independently of the object-store controller. After starting Compose, inspect the current leader or demonstrate failover:
 
@@ -178,7 +183,15 @@ python scripts/raft_demo.py
 python scripts/raft_demo.py --failover
 ```
 
-The failover option stops the currently elected Raft peer, waits for a new leader, and restarts the stopped peer. This is an election/heartbeat learning scenario, not production consensus or a replicated log.
+The failover option stops the current Raft peer, waits for a new leader, and restarts the stopped peer. Control-plane entries continue only with a majority; worker bytes remain exclusively on storage workers.
+
+### Raft and availability limitations
+
+- The Raft group has fixed three-peer membership; joint-consensus membership changes are not implemented.
+- Log snapshots and compaction are not implemented, so each peer's persistent log grows over time.
+- Committed entries are replayed into the single PostgreSQL-backed controller projection. The three peers do not provide controller or database failover.
+- Object bytes are written to workers before the metadata command is committed and are not part of Raft. A failure during staging can leave an unreferenced worker copy; multi-worker physical writes are not a distributed transaction.
+- This is an educational control-plane implementation, not a production-hardened consensus service.
 
 ### Postman Collection
 

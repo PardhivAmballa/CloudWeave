@@ -2,11 +2,15 @@
 from collections.abc import Iterator
 import hashlib
 import logging
-from typing import BinaryIO
+from dataclasses import dataclass
+from typing import IO
+import uuid
 
 from sqlalchemy.orm import Session
 
+from app.cluster.consensus import ControlPlaneCoordinator
 from app.core.config import get_settings
+from app.db.models import ChunkReplica
 from app.repositories.chunk_repository import ChunkRepository
 from app.repositories.worker_repository import WorkerRepository
 from app.scheduler.placement import LeastLoadedPlacement, PlacementStrategy
@@ -22,13 +26,24 @@ from shared.models import WorkerInfo
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class StagedChunk:
+    """Verified worker copies awaiting consensus-backed metadata application."""
+
+    chunk_id: str
+    chunk_index: int
+    size_bytes: int
+    checksum: str
+    replicas: tuple[WorkerInfo, ...]
+
+
 def _failure_reason(err: BaseException) -> str:
     """Short, URL-free description of a worker call failure (e.g. 'ReadTimeout')."""
     cause = err.__cause__ or err
     return type(cause).__name__
 
 
-def split_into_chunks(stream: BinaryIO, chunk_size: int) -> Iterator[bytes]:
+def split_into_chunks(stream: IO[bytes], chunk_size: int) -> Iterator[bytes]:
     """Yield successive chunk_size blocks from a binary stream (last may be shorter)."""
     while block := stream.read(chunk_size):
         yield block
@@ -40,8 +55,10 @@ class ChunkService:
         db: Session,
         worker_client: WorkerClient | None = None,
         placement: PlacementStrategy | None = None,
+        control_plane: ControlPlaneCoordinator | None = None,
     ) -> None:
         self.db = db
+        self.control_plane = control_plane
         self.settings = get_settings()
         self.chunks = ChunkRepository(db)
         self.workers = WorkerRepository(db)
@@ -56,7 +73,40 @@ class ChunkService:
         candidates: list[WorkerInfo],
         failed_workers: set[str] | None = None,
     ) -> str:
-        """Write ``replication_factor`` verified replicas of one chunk, then record metadata.
+        """Write verified replicas and persist the chunk-to-worker metadata locally."""
+        staged = self.stage_chunk(
+            object_id,
+            chunk_index,
+            data,
+            candidates,
+            failed_workers,
+        )
+        self.chunks.add_chunk(
+            chunk_id=staged.chunk_id,
+            object_id=object_id,
+            chunk_index=chunk_index,
+            size_bytes=staged.size_bytes,
+            checksum=staged.checksum,
+        )
+        for worker in staged.replicas:
+            self.chunks.add_replica(
+                staged.chunk_id, worker.worker_id, status=REPLICA_STATUS_STORED
+            )
+            worker_row = self.workers.get(worker.worker_id)
+            if worker_row:
+                worker_row.used_bytes = (worker_row.used_bytes or 0) + staged.size_bytes
+        self.db.commit()
+        return staged.chunk_id
+
+    def stage_chunk(
+        self,
+        object_id: str,
+        chunk_index: int,
+        data: bytes,
+        candidates: list[WorkerInfo],
+        failed_workers: set[str] | None = None,
+    ) -> StagedChunk:
+        """Write and verify replicas without committing their metadata to PostgreSQL.
 
         Candidates are tried in placement-preference order; workers that already failed
         earlier in the same upload (``failed_workers``, updated in place) are tried last.
@@ -110,24 +160,15 @@ class ChunkService:
                 chunk_id, ", ".join(w.worker_id for w in selected_workers), len(errors),
             )
 
-        self.chunks.add_chunk(
+        for worker in selected_workers:
+            worker.used_bytes += len(data)
+        return StagedChunk(
             chunk_id=chunk_id,
-            object_id=object_id,
             chunk_index=chunk_index,
             size_bytes=len(data),
             checksum=checksum,
+            replicas=tuple(selected_workers),
         )
-
-        for worker in selected_workers:
-            self.chunks.add_replica(chunk_id, worker.worker_id, status=REPLICA_STATUS_STORED)
-            # Update candidate used_bytes locally and in DB
-            worker.used_bytes += len(data)
-            w = self.workers.get(worker.worker_id)
-            if w:
-                w.used_bytes = (w.used_bytes or 0) + len(data)
-
-        self.db.commit()
-        return chunk_id
 
     def _write_verified_replica(self, worker: WorkerInfo, chunk_id: str, data: bytes, checksum: str) -> str | None:
         """PUT one replica and verify it. Returns None on success, else a short reason."""
@@ -189,9 +230,10 @@ class ChunkService:
                         replica.worker_id,
                         chunk_id,
                     )
-                    replica.status = REPLICA_STATUS_CORRUPT
+                    self._set_replica_status(
+                        chunk_id, replica.worker_id, REPLICA_STATUS_CORRUPT
+                    )
                     corrupted_replicas.append(replica)
-                    self.db.commit()
             except Exception as e:
                 logger.warning("Failed to fetch chunk %s from %s: %s", chunk_id, replica.worker_id, e)
 
@@ -203,14 +245,54 @@ class ChunkService:
             if corrupt_rep.worker and corrupt_rep.worker.status == WORKER_STATUS_ACTIVE:
                 try:
                     logger.info("Auto-repairing corrupted replica on %s...", corrupt_rep.worker_id)
+                    term = None
+                    if self.control_plane is not None:
+                        term = self.control_plane.current_term()
+                        self.control_plane.assert_current_term(term)
                     self.worker_client.put_chunk(corrupt_rep.worker.base_url, chunk_id, valid_data)
-                    corrupt_rep.status = REPLICA_STATUS_STORED
-                    self.db.commit()
+                    self._set_replica_status(
+                        chunk_id,
+                        corrupt_rep.worker_id,
+                        REPLICA_STATUS_STORED,
+                        expected_term=term,
+                    )
                     logger.info("Successfully repaired replica on %s", corrupt_rep.worker_id)
                 except Exception as ex:
                     logger.warning("Failed to auto-repair corrupt replica on %s: %s", corrupt_rep.worker_id, ex)
 
         return valid_data
+
+    def _set_replica_status(
+        self,
+        chunk_id: str,
+        worker_id: str,
+        status: str,
+        expected_term: int | None = None,
+    ) -> None:
+        if self.control_plane is not None:
+            term = (
+                expected_term
+                if expected_term is not None
+                else self.control_plane.current_term()
+            )
+            self.control_plane.commit_and_apply(
+                self.db,
+                "replica.status",
+                {
+                    "chunk_id": chunk_id,
+                    "worker_id": worker_id,
+                    "status": status,
+                },
+                command_id=f"replica.status:{chunk_id}:{worker_id}:{status}:{uuid.uuid4()}",
+                expected_term=term,
+            )
+            return
+        replica = self.db.get(
+            ChunkReplica, {"chunk_id": chunk_id, "worker_id": worker_id}
+        )
+        if replica is not None:
+            replica.status = status
+            self.db.commit()
 
     def delete_chunk(self, chunk_id: str) -> None:
         """Remove every replica of the chunk from workers."""

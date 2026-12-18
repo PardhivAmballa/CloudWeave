@@ -11,6 +11,8 @@ from shared.exceptions import (
     ChunkNotFoundError,
     CloudWeaveError,
     ConflictError,
+    ControlPlaneFencedError,
+    ControlPlaneUnavailableError,
     InvalidRequestError,
     NoHealthyWorkersError,
     ObjectIntegrityError,
@@ -18,6 +20,7 @@ from shared.exceptions import (
     PermissionDeniedError,
     WorkerNotFoundError,
     WorkerUnavailableError,
+    UploadConflictError,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,6 +35,9 @@ _STATUS_BY_EXCEPTION: dict[type[Exception], int] = {
     WorkerNotFoundError: 404,
     InvalidRequestError: 400,
     ConflictError: 409,
+    UploadConflictError: 409,
+    ControlPlaneFencedError: 409,
+    ControlPlaneUnavailableError: 503,
     NoHealthyWorkersError: 503,
     WorkerUnavailableError: 503,
     ChecksumMismatchError: 500,
@@ -44,6 +50,16 @@ def install_exception_handlers(app: FastAPI) -> None:
     async def _cloudweave_error(_: Request, exc: CloudWeaveError) -> JSONResponse:
         status = _STATUS_BY_EXCEPTION.get(type(exc), 500)
         msg = str(exc) or type(exc).__name__
+        if isinstance(exc, UploadConflictError):
+            return JSONResponse(
+                status_code=status,
+                content={
+                    "detail": msg,
+                    "code": exc.conflict_type,
+                    "existing_object_id": exc.existing_object_id,
+                    "existing_name": exc.existing_name,
+                },
+            )
         if isinstance(exc, ObjectNotFoundError) and not msg.startswith("Object "):
             msg = f"Object {msg} not found" if msg else "Object not found"
         return JSONResponse(status_code=status, content={"detail": msg})

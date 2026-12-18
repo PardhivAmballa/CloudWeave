@@ -132,3 +132,25 @@ class ChunkReplica(Base):
 
     chunk: Mapped[Chunk] = relationship(back_populates="replicas")
     worker: Mapped[Worker] = relationship()
+
+
+class ControlPlaneCursor(Base):
+    """Monotonic application cursor for replayed, committed Raft entries."""
+
+    __tablename__ = "control_plane_cursor"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    current_term: Mapped[int] = mapped_column(BigInteger, default=0)
+    last_applied_index: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class AppliedRaftEntry(Base):
+    """Controller-side record of each Raft command applied to PostgreSQL."""
+
+    __tablename__ = "applied_raft_entries"
+
+    log_index: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    term: Mapped[int] = mapped_column(BigInteger)
+    command_id: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    kind: Mapped[str] = mapped_column(String(128))
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)

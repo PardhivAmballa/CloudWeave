@@ -15,11 +15,13 @@ stops the loop.
 import asyncio
 import logging
 import time
+import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
+from app.cluster.consensus import ControlPlaneCoordinator
 from app.core.config import get_settings
 from app.db.models import Worker
 from app.db.session import SessionLocal
@@ -34,10 +36,15 @@ class HealthMonitor:
         self,
         session_factory: Callable[[], Session] | None = None,
         replication_manager: ReplicationManager | None = None,
+        control_plane: ControlPlaneCoordinator | None = None,
     ) -> None:
         self.settings = get_settings()
         self.session_factory = session_factory or SessionLocal
-        self.replication = replication_manager or ReplicationManager(session_factory=self.session_factory)
+        self.control_plane = control_plane
+        self.replication = replication_manager or ReplicationManager(
+            session_factory=self.session_factory,
+            control_plane=control_plane,
+        )
         self._last_reconcile: float | None = None
         self._running = False
         self._task: asyncio.Task | None = None
@@ -48,20 +55,40 @@ class HealthMonitor:
         try:
             now = datetime.now(timezone.utc)
             marked = 0
-            for w in db.query(Worker).all():
-                if w.status != WORKER_STATUS_ACTIVE or w.last_heartbeat is None:
+            stale_workers = []
+            for worker in db.query(Worker).all():
+                if worker.status != WORKER_STATUS_ACTIVE or worker.last_heartbeat is None:
                     continue
-                age = (now - w.last_heartbeat).total_seconds()
+                age = (now - worker.last_heartbeat).total_seconds()
                 if age > self.settings.heartbeat_timeout_seconds:
                     logger.warning(
                         "Worker %s timed out (last heartbeat %0.1fs ago > %ds); marking UNHEALTHY",
-                        w.id,
+                        worker.id,
                         age,
                         self.settings.heartbeat_timeout_seconds,
                     )
-                    w.status = WORKER_STATUS_UNHEALTHY
+                    stale_workers.append((worker.id, age))
+            if self.control_plane is not None:
+                term = self.control_plane.current_term()
+                for worker_id, _ in stale_workers:
+                    self.control_plane.commit_and_apply(
+                        db,
+                        "worker.status",
+                        {
+                            "worker_id": worker_id,
+                            "status": WORKER_STATUS_UNHEALTHY,
+                        },
+                        command_id=f"worker.status:{worker_id}:{uuid.uuid4()}",
+                        expected_term=term,
+                    )
                     marked += 1
-            if marked:
+            else:
+                for worker_id, _ in stale_workers:
+                    worker = db.get(Worker, worker_id)
+                    if worker is not None:
+                        worker.status = WORKER_STATUS_UNHEALTHY
+                        marked += 1
+            if marked and self.control_plane is None:
                 db.commit()
             return marked
         except Exception as e:

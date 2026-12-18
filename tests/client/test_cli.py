@@ -57,6 +57,47 @@ def test_cli_subcommands_auth_and_object_lifecycle(api_env, tmp_path, monkeypatc
     assert not session_file.exists()
 
 
+def test_cli_upload_prompts_to_skip_duplicate_content(api_env, tmp_path, monkeypatch, capsys):
+    test_client, _, _ = api_env
+    source = tmp_path / "duplicate.txt"
+    source.write_text("same bytes", encoding="utf-8")
+    client = CloudWeaveClient(base_url="http://testserver", http_client=test_client)
+    client.login("admin", "admin123")
+    client.upload(source)
+
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "s")
+    assert cli.main(
+        ["--url", "http://testserver", "upload", str(source)],
+        client=client,
+    ) == 0
+
+    assert "Upload skipped." in capsys.readouterr().out
+    assert client.list_objects()["total"] == 1
+
+
+def test_cli_upload_prompts_for_indexed_filename(api_env, tmp_path, monkeypatch, capsys):
+    test_client, _, _ = api_env
+    original = tmp_path / "same.txt"
+    incoming_dir = tmp_path / "incoming"
+    incoming_dir.mkdir()
+    incoming = incoming_dir / "same.txt"
+    original.write_text("old", encoding="utf-8")
+    incoming.write_text("new", encoding="utf-8")
+    client = CloudWeaveClient(base_url="http://testserver", http_client=test_client)
+    client.login("admin", "admin123")
+    client.upload(original)
+
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "n")
+    assert cli.main(
+        ["--url", "http://testserver", "upload", str(incoming)],
+        client=client,
+    ) == 0
+
+    output = capsys.readouterr().out
+    result = json.loads(output[output.index("{"):])
+    assert result["name"] == "same (1).txt"
+
+
 def test_cli_interactive_user_flow(api_env, tmp_path, monkeypatch, capsys):
     test_client, _, _ = api_env
     monkeypatch.setenv("CLOUDWEAVE_SESSION_FILE", str(tmp_path / "session.json"))

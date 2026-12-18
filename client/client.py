@@ -70,7 +70,14 @@ class CloudWeaveClient:
         resp.raise_for_status()
         return resp.json()
 
-    def upload(self, path: Path | str, metadata: dict[str, Any] | None = None) -> dict:
+    def upload(
+        self,
+        path: Path | str,
+        metadata: dict[str, Any] | None = None,
+        *,
+        duplicate_action: str | None = None,
+        name_conflict_action: str | None = None,
+    ) -> dict:
         path = Path(path)
         if not path.is_file():
             raise FileNotFoundError(f"File not found: {path}")
@@ -78,6 +85,10 @@ class CloudWeaveClient:
         data = {}
         if metadata:
             data["metadata"] = json.dumps(metadata)
+        if duplicate_action:
+            data["duplicate_action"] = duplicate_action
+        if name_conflict_action:
+            data["name_conflict_action"] = name_conflict_action
 
         content_type, _ = mimetypes.guess_type(path.name)
         if not content_type:
@@ -87,7 +98,10 @@ class CloudWeaveClient:
             files = {"file": (path.name, f, content_type)}
             resp = self._http.post("/api/v1/objects", files=files, data=data)
             resp.raise_for_status()
-            return resp.json()
+            result = resp.json()
+            if resp.headers.get("X-Upload-Skipped"):
+                result["_upload_skipped"] = True
+            return result
 
     def download(self, object_id: str, destination: Path | str | None = None) -> bytes:
         resp = self._http.get(f"/api/v1/objects/{object_id}")

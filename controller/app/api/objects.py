@@ -8,7 +8,8 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_control_plane, get_current_user
+from app.cluster.consensus import ControlPlaneCoordinator
 from app.db.models import User
 from app.db.session import get_db
 from app.schemas.metadata import MetadataPatchRequest, ObjectMetadataOut
@@ -38,10 +39,14 @@ def _format_content_disposition(name: str) -> str:
 
 @router.post("", response_model=ObjectOut, status_code=201)
 def upload_object(
+    response: Response,
     file: UploadFile = File(...),
     metadata: str | None = Form(default=None),
+    duplicate_action: str | None = Form(default=None),
+    name_conflict_action: str | None = Form(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    control_plane: ControlPlaneCoordinator = Depends(get_control_plane),
 ):
     custom_metadata = {}
     if metadata:
@@ -53,13 +58,20 @@ def upload_object(
         except json.JSONDecodeError as e:
             raise HTTPException(status_code=400, detail=f"Invalid JSON in metadata: {e}")
 
-    return ObjectService(db).upload(
+    service = ObjectService(db, control_plane=control_plane)
+    obj = service.upload(
         name=file.filename or "unnamed",
         content_type=file.content_type,
         stream=file.file,
         custom_metadata=custom_metadata,
         owner_id=current_user.id,
+        duplicate_action=duplicate_action,
+        name_conflict_action=name_conflict_action,
     )
+    if service.upload_skipped:
+        response.status_code = 200
+        response.headers["X-Upload-Skipped"] = "duplicate-content"
+    return obj
 
 
 @router.get("", response_model=ObjectListOut)
@@ -72,7 +84,10 @@ def list_objects(
 ):
     owner_filter = None if (current_user.role == ROLE_ADMIN and not mine) else current_user.id
     items, total = ObjectService(db).list(offset, limit, owner_id=owner_filter)
-    return ObjectListOut(items=items, total=total)
+    return ObjectListOut(
+        items=[ObjectOut.model_validate(item) for item in items],
+        total=total,
+    )
 
 
 @router.get("/{object_id}")
@@ -80,8 +95,9 @@ def download_object(
     object_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    control_plane: ControlPlaneCoordinator = Depends(get_control_plane),
 ):
-    service = ObjectService(db)
+    service = ObjectService(db, control_plane=control_plane)
     obj = service.get(object_id)
     AuthService.ensure_object_access(current_user, obj)
     obj, data_iter = service.download(object_id)
@@ -109,8 +125,9 @@ def patch_object_metadata(
     body: MetadataPatchRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    control_plane: ControlPlaneCoordinator = Depends(get_control_plane),
 ):
-    meta_service = MetadataService(db)
+    meta_service = MetadataService(db, control_plane=control_plane)
     obj = meta_service.get_object_metadata(object_id)
     AuthService.ensure_object_access(current_user, obj)
     return meta_service.patch_custom_metadata(object_id, body.custom_metadata)
@@ -121,8 +138,9 @@ def delete_object(
     object_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    control_plane: ControlPlaneCoordinator = Depends(get_control_plane),
 ):
-    service = ObjectService(db)
+    service = ObjectService(db, control_plane=control_plane)
     obj = service.get(object_id)
     AuthService.ensure_object_access(current_user, obj)
     service.delete(object_id)

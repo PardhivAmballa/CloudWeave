@@ -66,4 +66,7 @@ def init_db(target_engine: Engine | None = None, session_factory: sessionmaker |
 
     factory = session_factory or SessionLocal
     with factory() as db:
+        if db.query(models.ControlPlaneCursor).filter_by(id=1).first() is None:
+            db.add(models.ControlPlaneCursor(id=1, current_term=0, last_applied_index=0))
+            db.commit()
         AuthService(db).ensure_default_admin()

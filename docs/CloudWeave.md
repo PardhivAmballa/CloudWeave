@@ -6,7 +6,7 @@
 ### Project Information
 
 - **Project Title:** CloudWeave — A Fault-Tolerant Mini Distributed Cloud Object Store
-- **Architecture Model:** 1 Controller Node, 3 Raft Election Peers, 8 Persistent Storage Workers, 1 PostgreSQL Metadata Database
+- **Architecture Model:** 1 Controller Node, 3 Raft Control-Plane Peers, 8 Persistent Storage Workers, 1 PostgreSQL Metadata Database
 
 ---
 
@@ -21,12 +21,14 @@ Client interactions are authenticated via **username/password login and signed B
 4. **In-Place Custom Metadata Management:** Fast JSON metadata updates without file re-uploading.
 5. **Failure Detection & Failover:** Automatic worker timeout detection via heartbeats and replication reconciliation.
 6. **Data Self-Healing:** Checksum verification on every read with automatic bitrot detection and replica repair.
+7. **Consensus-Backed Metadata:** A separate, durable three-peer Raft group commits control-plane entries before PostgreSQL applies them.
+8. **Upload Conflict Handling:** Same-owner duplicate content and filename collisions return explicit choices; the CLI offers skip, indexed rename, or replacement.
 
 ---
 
 ## 1. System Architecture & Topology
 
-CloudWeave is deployed as a multi-container Docker cluster comprising one centralized Controller, three separate Raft election peers, eight independent Storage Workers (`worker1` through `worker8`), and a PostgreSQL 16 relational database for users and object/chunk metadata.
+CloudWeave is deployed as a multi-container Docker cluster comprising one centralized Controller, three separate Raft control-plane peers, eight independent Storage Workers (`worker1` through `worker8`), and a PostgreSQL 16 relational database for users and object/chunk metadata.
 
 ### High-Level Architecture Diagram
 
@@ -36,8 +38,11 @@ Client CLI / SDK --REST--> Controller --SQL--> PostgreSQL
                               +--internal HTTP--> worker1 ... worker8
                                  (independent persistent storage volumes)
 
-Separate Raft election demonstration:
+Consensus group (metadata/control commands only):
 raft1 <----> raft2 <----> raft3
+
+Object bytes remain on worker volumes; the controller replays committed metadata
+entries into PostgreSQL using a durable applied-index cursor.
 ```
 
 ### Component Roles & Responsibilities
@@ -53,6 +58,7 @@ raft1 <----> raft2 <----> raft3
    - Manages relational state in PostgreSQL (`users`, `workers`, `objects`, `chunks`, `chunk_replicas`) using SQLAlchemy ORM, with safe additive schema upgrade for `objects.owner_id` on existing volumes and automatic default admin seeding.
    - Runs a background `HealthMonitor` thread to detect unresponsive worker nodes and reconcile under-replicated chunks.
    - Automatically repairs corrupted chunks upon read detection using intact replicas.
+   - Submits worker, object, metadata, replica, lease, and reconciliation changes through the Raft coordinator, then applies committed entries to PostgreSQL.
 
 3. **Storage Workers (`worker/`):**
    - Eight container instances (`worker1` to `worker8`) built from `worker/Dockerfile`.
@@ -66,9 +72,10 @@ raft1 <----> raft2 <----> raft3
      - `objects`: `id`, `name`, `content_type`, `size_bytes`, `checksum`, `chunk_count`, `status`, `custom_metadata`, `owner_id` (FK to `users.id`), timestamps.
      - `chunks`, `chunk_replicas`, and `workers`.
 
-5. **Raft Election Demonstration (`raft/`):**
-   - Runs three independent peer services using Raft terms, one-vote-per-term rules, randomized election timeouts, majority voting, and `AppendEntries` heartbeats.
-   - Demonstrates leader failover without controlling object placement or replicating object data. Log replication and durable Raft state are out of scope for this learning scenario.
+5. **Raft Control Plane (`raft/`):**
+   - Runs three independent peers using persisted terms/votes, last-log freshness checks, `AppendEntries` replication, per-peer `nextIndex`/`matchIndex` repair, and majority commit.
+   - Stores small control-plane commands only. Each controller persists an applied-index cursor and idempotently replays committed commands into PostgreSQL.
+   - The peers do not store file bytes and remain separate from the eight storage workers.
 
 ---
 
@@ -101,7 +108,7 @@ CloudWeave (Repository Root)
 |   |-- Dockerfile
 |   `-- requirements.txt
 |-- shared/                     Common Shared Module (constants, domain exceptions, wire models)
-|-- raft/                       Educational Raft leader-election and heartbeat service
+|-- raft/                       Persistent Raft voting and control-plane log service
 |-- client/                     Client SDK, Session Store & Interactive/Subcommand CLI
 |-- deploy/                     Docker Compose stack (postgres, controller, raft1-3, worker1-8)
 |-- scripts/                    Object-store and Raft demonstration runners
@@ -115,21 +122,25 @@ CloudWeave (Repository Root)
 |   |-- failure_recovery/       Scheduler placement unit tests
 |   |-- integration/            End-to-end authenticated API roundtrip tests
 |   |-- replication/            Level-triggered replication reconciliation tests
-|   |-- raft/                   Raft election and failover tests
-|   |-- upload/                 Alternate worker placement and cleanup tests
+|   |-- raft/                   Raft election, persistence, repair, replay, and fencing tests
+|   |-- upload/                 Placement, cleanup, duplicate, and filename conflict tests
 |   `-- test_api_compliance.py  JSON errors, pagination validation, MIME, and Unicode headers
 |-- docs/CloudWeave.md          Technical architecture and API reference
 |-- Makefile                    Make targets for Docker cluster lifecycle
 `-- README.md                   Quickstart and operational guide
 ```
 
-### Design Principles
+### Design Principles and Raft Limits
 
-The Raft addition keeps election state transitions in `RaftNode`, peer communication behind the `RaftTransport` protocol, and HTTP lifecycle/routes in `raft/main.py`. Tests use an in-memory transport, so election behavior can be checked without Docker or network timing. Keep future changes within these component boundaries; the current Raft service is intentionally a leader-election demonstration, not production consensus.
+The implementation separates peer protocol/state (`raft/`), the controller's Raft client and replay applier (`controller/app/cluster/consensus.py`), and domain services. Controller writes include a captured Raft term; the coordinator rejects stale-term proposals and applies entries strictly in log-index order.
 
-### Design Principles
+This implementation intentionally has important limits:
 
-The Raft addition keeps election state transitions in `RaftNode`, peer communication behind the `RaftTransport` protocol, and HTTP lifecycle/routes in `raft/main.py`. Tests use an in-memory transport, so election behavior can be checked without Docker or network timing. Keep future changes within these component boundaries; the current Raft service is intentionally a leader-election demonstration, not production consensus.
+- The three-peer voter set is fixed; joint consensus and dynamic membership changes are not implemented.
+- Snapshots and log compaction are not implemented, so persistent logs grow without bound.
+- PostgreSQL remains a single database and the deployment still has one controller. Raft peer failover does not provide controller or database high availability.
+- Object data is staged on workers before its metadata entry commits. Raft does not replicate bytes, and worker-side effects cannot be made atomic across nodes; failed staging can leave orphaned copies.
+- A committed command that cannot finish applying is retried during replay. Worker deletes and replica changes are idempotent, but the overall system is not a production-grade distributed transaction coordinator.
 
 ---
 
@@ -146,6 +157,7 @@ The Raft addition keeps election state transitions in `RaftNode`, peer communica
 ### 3.2 1 MB Chunking, Placement & Reassembly
 - Uploaded streams are split into fixed `1,048,576-byte` (`1 MB`) chunks with per-chunk and composite SHA-256 checksums.
 - `LeastLoadedPlacement` enforces a replication factor of 2 across distinct active workers, preferring nodes with lowest `used_bytes` and interleaving ties by `chunk_index`.
+- Uploads compare SHA-256 content within the authenticated user's objects. REST clients receive a structured `409` for duplicate content or a filename collision; the CLI prompts to skip/keep an indexed copy or replace/rename. Replacement preserves the object ID and atomically replaces its metadata projection after new worker copies are staged.
 - `ObjectService.download()` verifies every chunk checksum and total object size/hash into a `SpooledTemporaryFile` before returning a `200 OK` streaming response.
 
 ### 3.3 Failure Detection & Self-Healing
@@ -171,12 +183,12 @@ The Raft addition keeps election state transitions in `RaftNode`, peer communica
 
 | Method | Endpoint | Description | Success Status | Error Statuses |
 |---|---|---|---|---|
-| `POST` | `/api/v1/objects` | Upload file stream and optional JSON metadata | `201 Created` | `400`, `401`, `500`, `503` |
+| `POST` | `/api/v1/objects` | Upload file and metadata; multipart actions support `duplicate_action=skip|keep_renamed` and `name_conflict_action=replace|rename` | `201 Created` (or `200` when skipped) | `400`, `401`, `409`, `500`, `503` |
 | `GET` | `/api/v1/objects` | Paginated listing (`mine=true` supported) | `200 OK` | `400`, `401`, `500` |
 | `GET` | `/api/v1/objects/{id}` | Download and reassemble object binary stream | `200 OK` | `401`, `403`, `404`, `500`, `503` |
 | `GET` | `/api/v1/objects/{id}/metadata` | Retrieve complete object & chunk replica metadata | `200 OK` | `401`, `403`, `404`, `500` |
-| `PATCH` | `/api/v1/objects/{id}/metadata` | In-place update of custom metadata dictionary | `200 OK` | `400`, `401`, `403`, `404`, `500` |
-| `DELETE` | `/api/v1/objects/{id}` | Delete object and cascade delete chunk replicas | `204 No Content` | `401`, `403`, `404`, `500` |
+| `PATCH` | `/api/v1/objects/{id}/metadata` | Consensus-backed update of custom metadata dictionary | `200 OK` | `400`, `401`, `403`, `404`, `409`, `503` |
+| `DELETE` | `/api/v1/objects/{id}` | Consensus-backed object and replica deletion | `204 No Content` | `401`, `403`, `404`, `409`, `503` |
 | `GET` | `/api/v1/cluster` | Query cluster status, workers, and configurations | `200 OK` | `401`, `500` |
 
 ### 4.3 Internal Worker API (Authenticated via `X-Internal-Token`)
@@ -197,24 +209,28 @@ The Raft addition keeps election state transitions in `RaftNode`, peer communica
 |---|---|---|---|---|
 | `GET` | `/raft/status` | Read-only status | Report node term, role, leader, vote, and quorum | `200 OK` |
 | `POST` | `/raft/request-vote` | `X-Raft-Token` | Request a vote for a candidate in a term | `200 OK` |
-| `POST` | `/raft/append-entries` | `X-Raft-Token` | Accept leader heartbeats (empty entries only) | `200 OK` |
+| `POST` | `/raft/append-entries` | `X-Raft-Token` | Replicate log entries and advance committed index | `200 OK` |
+| `POST` | `/raft/propose` | `X-Raft-Token` | Propose a term-fenced control-plane command | `200 OK` |
+| `GET` | `/raft/entries` | `X-Raft-Token` | Read committed entries after a log index | `200 OK` |
 
-These peers demonstrate elections and heartbeats only; they do not replicate a command log or participate in object storage decisions.
+`409 Conflict` for an upload includes a `code` (`duplicate_content` or `filename_conflict`), `existing_object_id`, and `existing_name`. A retry can submit the chosen multipart action. `duplicate_action=skip` returns the existing object with `X-Upload-Skipped: duplicate-content`; `keep_renamed` creates an indexed copy. Filename replacement keeps the object ID but stages new, uniquely named chunk files before the committed replacement is applied.
+
+The peers replicate metadata/control commands only; object bytes remain on workers. See the Raft limitations above: fixed membership, no snapshots or joint consensus, unbounded log growth, and no controller/PostgreSQL high availability.
 
 ### 4.5 HTTP Status Code Mapping Reference
 
 | Status Code | Reason / Meaning | Triggering Condition |
 |---|---|---|
-| `200 OK` | Request succeeded | Successful login, download, listing, metadata retrieval, or patch |
+| `200 OK` | Request succeeded | Successful login, download, listing, metadata retrieval/patch, or duplicate upload skipped |
 | `201 Created` | Resource created | Successful registration, user creation, or object upload |
 | `204 No Content` | Successful operation with no body | Successful object deletion or worker heartbeat |
 | `400 Bad Request` | Malformed input | Invalid JSON metadata, pagination params, or invalid role |
 | `401 Unauthorized` | Authentication failed | Missing, invalid, or expired Bearer token, or bad credentials |
 | `403 Forbidden` | Permission denied | Non-owner accessing another user's object or non-admin calling admin API |
 | `404 Not Found` | Resource missing | Object or chunk ID not found |
-| `409 Conflict` | State conflict | Duplicate username or conflicting resource state |
+| `409 Conflict` | State conflict | Duplicate username/content, filename collision, or stale Raft term |
 | `500 Internal Error` | Data corruption / server fault | Unrecoverable checksum mismatch or unexpected error |
-| `503 Service Unavailable` | Cluster unavailable | Insufficient healthy workers to satisfy replication factor |
+| `503 Service Unavailable` | Cluster unavailable | Insufficient healthy workers, missing Raft quorum, or committed entry awaiting application |
 
 ---
 
@@ -222,7 +238,7 @@ These peers demonstrate elections and heartbeats only; they do not replicate a c
 
 ### 5.1 Running Tests Locally
 
-All 82 tests run isolated against temporary SQLite databases, FastAPI `TestClient`, and in-memory fakes—no live Docker cluster is needed:
+All 96 tests run isolated against temporary SQLite databases, FastAPI `TestClient`, and in-memory fakes—no live Docker cluster is needed:
 
 ```bash
 python -m pytest tests/ -v

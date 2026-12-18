@@ -42,6 +42,16 @@ class Settings(BaseSettings):
     # Shared secret header token for internal controller <-> worker communication
     internal_api_token: str = "change-me"
 
+    # Three fixed Raft voters remain separate from storage workers.
+    raft_peers: str = (
+        "raft1=http://localhost:9001,"
+        "raft2=http://localhost:9002,"
+        "raft3=http://localhost:9003"
+    )
+    raft_shared_token: str = "local-raft-demo-token"
+    raft_request_timeout_seconds: float = 1.0
+    raft_operation_timeout_seconds: float = 10.0
+
     # Authentication & RBAC settings
     auth_secret_key: str = "change-me-auth-secret-key"
     auth_token_expire_minutes: int = 1440

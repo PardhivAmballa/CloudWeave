@@ -16,14 +16,19 @@ x-worker: &worker
 x-worker-env: &worker-env
   CONTROLLER_URL: http://controller:8000
   INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN}
+  RAFT_PEERS: "${RAFT_PEERS:-raft1=http://raft1:9000,raft2=http://raft2:9000,raft3=http://raft3:9000}"
+  RAFT_SHARED_TOKEN: ${RAFT_SHARED_TOKEN:-local-raft-demo-token}
+  RAFT_REQUEST_TIMEOUT_SECONDS: ${RAFT_REQUEST_TIMEOUT_SECONDS:-1}
+  RAFT_OPERATION_TIMEOUT_SECONDS: ${RAFT_OPERATION_TIMEOUT_SECONDS:-10}
   HEARTBEAT_INTERVAL_SECONDS: ${HEARTBEAT_INTERVAL_SECONDS:-5}
   STORAGE_DIR: /data/chunks
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
-# Common environment for the educational Raft election peers.
+# Common Raft configuration; peer state persists independently on each Raft volume.
 x-raft-env: &raft-env
   RAFT_PEERS: "${RAFT_PEERS:-raft1=http://raft1:9000,raft2=http://raft2:9000,raft3=http://raft3:9000}"
   RAFT_SHARED_TOKEN: ${RAFT_SHARED_TOKEN:-local-raft-demo-token}
+  RAFT_STATE_DIR: /data/raft
   RAFT_HEARTBEAT_SECONDS: ${RAFT_HEARTBEAT_SECONDS:-0.4}
   RAFT_ELECTION_TIMEOUT_MIN_SECONDS: ${RAFT_ELECTION_TIMEOUT_MIN_SECONDS:-1.5}
   RAFT_ELECTION_TIMEOUT_MAX_SECONDS: ${RAFT_ELECTION_TIMEOUT_MAX_SECONDS:-3.0}
@@ -81,9 +86,15 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      raft1:
+        condition: service_healthy
+      raft2:
+        condition: service_healthy
+      raft3:
+        condition: service_healthy
     networks: [cloudweave]
 
-  # Independent three-voter Raft group for the leader-election demonstration.
+  # Independent three-voter control-plane group; not storage workers.
   raft1:
     <<: *raft
     container_name: raft1
@@ -91,6 +102,12 @@ services:
       <<: *raft-env
       RAFT_NODE_ID: raft1
     ports: ["127.0.0.1:9001:9000"]
+    volumes: ["raft1_state:/data/raft"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=1)"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
 
   raft2:
     <<: *raft
@@ -99,6 +116,12 @@ services:
       <<: *raft-env
       RAFT_NODE_ID: raft2
     ports: ["127.0.0.1:9002:9000"]
+    volumes: ["raft2_state:/data/raft"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=1)"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
 
   raft3:
     <<: *raft
@@ -107,6 +130,12 @@ services:
       <<: *raft-env
       RAFT_NODE_ID: raft3
     ports: ["127.0.0.1:9003:9000"]
+    volumes: ["raft3_state:/data/raft"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=1)"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
 
   # Storage Worker 1
   worker1:
@@ -195,6 +224,9 @@ services:
 # Persistent volume storage
 volumes:
   postgres_data:
+  raft1_state:
+  raft2_state:
+  raft3_state:
   worker1_data:
   worker2_data:
   worker3_data:
