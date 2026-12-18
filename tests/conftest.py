@@ -34,6 +34,7 @@ class _InMemoryCommandLog:
         self.term = 1
         self.entries: list[RaftLogEntry] = []
         self.advance_term_before_next_proposal = False
+        self.advance_term_after_kind: str | None = None
 
     def current_term(self) -> int:
         return self.term
@@ -66,6 +67,9 @@ class _InMemoryCommandLog:
             payload=payload,
         )
         self.entries.append(entry)
+        if kind == self.advance_term_after_kind:
+            self.term += 1
+            self.advance_term_after_kind = None
         return entry
 
     def committed_entries(

@@ -142,6 +142,8 @@ This implementation intentionally has important limits:
 - Object data is staged on workers before its metadata entry commits. Raft does not replicate bytes, and worker-side effects cannot be made atomic across nodes; failed staging can leave orphaned copies.
 - A committed command that cannot finish applying is retried during replay. Worker deletes and replica changes are idempotent, but the overall system is not a production-grade distributed transaction coordinator.
 
+See the [CloudWeave roadmap](ROADMAP.md) for detailed limitations, proposed designs, likely files, and acceptance tests. The roadmap also records the existing surplus-replica trimming behavior and the confirmed SHA-256-compatible GitHub Actions run.
+
 ---
 
 ## 3. Authentication, Roles & Core Mechanisms

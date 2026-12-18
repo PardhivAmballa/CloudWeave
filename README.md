@@ -193,6 +193,8 @@ The failover option stops the current Raft peer, waits for a new leader, and res
 - Object bytes are written to workers before the metadata command is committed and are not part of Raft. A failure during staging can leave an unreferenced worker copy; multi-worker physical writes are not a distributed transaction.
 - This is an educational control-plane implementation, not a production-hardened consensus service.
 
+See the [CloudWeave roadmap](docs/ROADMAP.md) for the detailed limitation register, target designs, likely files, and acceptance tests. It also records the existing over-replication trimming behavior and the confirmed GitHub SHA-256 checkout compatibility run.
+
 ### Postman Collection
 
 Import [`postman/CloudWeave.postman_collection.json`](postman/CloudWeave.postman_collection.json) into Postman. The collection is intentionally flat. Send **Login** before authenticated object/admin requests; it stores the Bearer token automatically. The local bootstrap account defaults to `admin` / `admin123`. For **Upload Object**, choose a file manually in `Body → form-data → file`; the upload response automatically saves its object ID for the metadata, download, and delete requests. The three Raft status requests are read-only and do not require login.
